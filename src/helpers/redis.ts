@@ -19,7 +19,7 @@ declare module 'ioredis' {
 
     channelReservation(
       watched: string, free: string, owner: string, queue: string, controls: string,
-      channelId: Snowflake, botId: Snowflake, action: string
+      channelId: Snowflake, botId: Snowflake, action: string, attempt?: string
     ): Result<number, Context>;
 
     checkIfWatched(
