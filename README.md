@@ -55,3 +55,17 @@ This is a distributed application that uses queues, so theoretically custom comp
 
 Constructive criticism is encouraged. 
 
+
+### Diagnosing YouTube failures
+
+A Data API 403 during search or metadata lookup is separate from a media
+HTTP 403 during playback. Check key restrictions, API enablement and quota
+for the former. For the latter, check video availability from the worker
+network, then verify yt-dlp, its matching EJS package and Node. The image
+pins both Alpine packages; refresh them together when updating the image.
+Do not post API keys, cookies or signed media URLs in bug reports.
+
+With the integration Redis service running, set `YT_DOWNLOAD_TEST_ID` to
+a short, accessible test video you have permission to use and run
+`npm run test:integration -- --runInBand`. This exercises yt-dlp and FFmpeg
+without a Data API key. Set `YT_TOKEN` separately for live metadata tests.

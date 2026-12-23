@@ -1,4 +1,6 @@
 import { describe, expect, it, jest, beforeEach } from '@jest/globals';
+import { PassThrough } from 'stream';
+import { buffer } from 'stream/consumers';
 import { EventEmitter } from 'events';
 
 const mockAxiosGet = jest.fn();
@@ -21,11 +23,11 @@ const yt = require('../../../src/helpers/youtube') as typeof import('../../../sr
 
 function makeProcess(overrides: Record<string, unknown> = {}) {
   const proc = new EventEmitter() as EventEmitter & {
-    stdout: EventEmitter & { readable: boolean };
+    stdout: PassThrough;
     stderr: EventEmitter;
     killed: boolean;
   };
-  proc.stdout = Object.assign(new EventEmitter(), { readable: true });
+  proc.stdout = new PassThrough();
   proc.stderr = new EventEmitter();
   Object.assign(proc, overrides);
   return proc;
@@ -96,10 +98,13 @@ describe('youtube unit', () => {
     it('logs http error details when axios throws with response data', async () => {
       const { logConsole } = require('../../../src/helpers/logger') as { logConsole: jest.Mock };
       mockAxiosGet.mockRejectedValue({
-        response: { data: { error: 'forbidden' }, status: 403 },
+        response: { data: { error: 'forbidden secret' }, status: 403 },
       } as never);
       await yt.search('q', 5, 'video', 'key');
-      expect(logConsole).toHaveBeenCalled();
+      expect(logConsole).toHaveBeenCalledWith(expect.objectContaining({
+        msg: expect.stringContaining('YouTube Data API HTTP 403'),
+      }));
+      expect(JSON.stringify(logConsole.mock.calls)).not.toContain('secret');
     });
   });
 
@@ -185,7 +190,9 @@ describe('youtube unit', () => {
       mockSpawn.mockReturnValue(proc);
 
       const stream = await yt.download('v1');
-      expect(stream).toBe(proc.stdout);
+      proc.stdout.end('audio');
+      proc.emit('close', 0);
+      expect(await buffer(stream)).toEqual(Buffer.from('audio'));
     });
 
     it('captures stderr data (line 269 branch)', async () => {
@@ -209,10 +216,12 @@ describe('youtube unit', () => {
       mockSpawn.mockReturnValue(proc);
 
       const stream = await yt.download('v1');
-      let errorEmitted = false;
-      stream.on('error', () => { errorEmitted = true; });
+      const result = buffer(stream);
+      proc.stdout.end('partial');
+      await new Promise(resolve => setImmediate(resolve));
+      proc.stderr.emit('data', Buffer.from('HTTP Error 403'));
       proc.emit('close', 1);
-      expect(errorEmitted).toBe(true);
+      await expect(result).rejects.toThrow(/403/);
     });
 
     it('forwards process errors to stdout stream', async () => {
@@ -220,10 +229,9 @@ describe('youtube unit', () => {
       mockSpawn.mockReturnValue(proc);
 
       const stream = await yt.download('v1');
-      let errorEmitted = false;
-      stream.on('error', () => { errorEmitted = true; });
+      const result = buffer(stream);
       proc.emit('error', new Error('spawn error'));
-      expect(errorEmitted).toBe(true);
+      await expect(result).rejects.toThrow('spawn error');
     });
 
     it('throws when spawn throws', async () => {
@@ -248,6 +256,18 @@ describe('youtube unit', () => {
       // Default: open() succeeds and returns a mock file handle
       const mockStream = new (require('events').EventEmitter)();
       mockOpen.mockResolvedValue({ createReadStream: () => mockStream } as never);
+    });
+
+    it('uses Node for challenges and distinguishes a media 403 without exposing signed URLs', async () => {
+      const proc = makeProcess();
+      mockSpawn.mockReturnValueOnce(proc);
+      const result = yt.download('v1', '/tmp/test');
+      proc.stderr.emit('data', Buffer.from('HTTP Error 403: Forbidden https://example.org/?secret=token'));
+      proc.emit('close', 1);
+      await expect(result).rejects.toThrow(/yt-dlp.*403/);
+      await expect(result).rejects.not.toThrow('secret');
+      expect(mockSpawn).toHaveBeenCalledWith('yt-dlp',
+        expect.arrayContaining(['--js-runtimes', 'node']), expect.anything());
     });
 
     it('rejects when process exits with non-zero code', async () => {
