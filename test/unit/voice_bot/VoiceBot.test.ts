@@ -25,7 +25,8 @@ const mockAckExec = jest.fn().mockResolvedValue([] as never);
 jest.mock('../../../src/helpers/redis', () => ({
   redisClient: {
     channelReservation: mockReservation,
-    duplicate: () => ({ rpop: mockControlPop, brpop: mockControlBlock, disconnect: mockControlDisconnect }),
+    duplicate: () => ({ lindex: mockControlPop, blmove: mockControlBlock, disconnect: mockControlDisconnect }),
+    eval: jest.fn().mockResolvedValue(1 as never),
     multi: () => ({ lpush: mockAckPush, expire: mockAckExpire, exec: mockAckExec }),
   },
   newClient: jest.fn(),
@@ -462,8 +463,8 @@ describe('VoiceBot', () => {
       mockGetSong.mockResolvedValueOnce(testEntry as never).mockResolvedValueOnce(testEntry as never);
       mockDownload.mockImplementationOnce(() => { started.resolve(); return release.promise; });
       mockControlPop.mockResolvedValueOnce(encode('skip') as never).mockResolvedValueOnce(null as never);
-      const pause = Promise.withResolvers<string[]>();
-      const stop = Promise.withResolvers<string[]>();
+      const pause = Promise.withResolvers<string>();
+      const stop = Promise.withResolvers<string>();
       mockControlBlock.mockReturnValueOnce(pause.promise).mockReturnValueOnce(stop.promise)
         .mockReturnValueOnce(new Promise(() => {}));
       bot.startPlayback();
@@ -471,10 +472,10 @@ describe('VoiceBot', () => {
       expect(mockGetSong).toHaveBeenNthCalledWith(1, 'ch-1', -1);
       expect(mockGetSong).toHaveBeenCalledTimes(2);
       expect(mockAckPush).toHaveBeenCalledWith('discord:control-ack:skip', 'accepted');
-      pause.resolve(['inbox', encode('pause')]);
+      pause.resolve(encode('pause'));
       await new Promise(resolve => setImmediate(resolve));
       expect(mockAckPush).toHaveBeenCalledWith('discord:control-ack:pause', 'accepted');
-      stop.resolve(['inbox', encode('stop')]);
+      stop.resolve(encode('stop'));
       await new Promise(resolve => setImmediate(resolve));
       expect(mockControlDisconnect).toHaveBeenCalledTimes(1);
       expect(mockAckPush).not.toHaveBeenCalledWith('discord:control-ack:stop', 'accepted');
@@ -482,6 +483,16 @@ describe('VoiceBot', () => {
       await new Promise(resolve => setImmediate(resolve));
       expect(mockPlayerPlay).not.toHaveBeenCalled();
       expect(mockAckPush).toHaveBeenCalledWith('discord:control-ack:stop', 'accepted');
+    });
+
+    it('passes the control ID (not the song ID) to the atomic replay guard', async () => {
+      const bot = createBot();
+      bot.nowPlaying = testEntry;
+      mockControlPop.mockResolvedValueOnce(encode('replay') as never).mockResolvedValueOnce(encode('stop') as never);
+      bot.startPlayback();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(mockAddSong).toHaveBeenCalledWith('ch-1', [testEntry], true, 'replay');
+      expect(mockAckPush).toHaveBeenCalledWith('discord:control-ack:replay', 'accepted');
     });
 
     it('rejects replay when there is no song, and shuts down if its reader fails', async () => {

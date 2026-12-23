@@ -9,7 +9,8 @@ const mockDisconnect = jest.fn();
 jest.mock('../../../src/helpers/redis', () => ({
   redisClient: {
     eval: mockEval,
-    duplicate: () => ({ brpop: mockBrpop, rpop: mockRpop, disconnect: mockDisconnect }),
+    lrem: jest.fn(),
+    duplicate: () => ({ brpop: mockBrpop, blmove: mockBrpop, lindex: mockRpop, disconnect: mockDisconnect }),
   },
 }));
 const { readControls } = require('../../../src/helpers/controls') as typeof import('../../../src/helpers/controls');
@@ -70,6 +71,7 @@ describe.each(['pause', 'unpause', 'skip', 'stop', 'replay'])('/%s', type => {
 });
 
 it.each([
+  ['expired', 'Control expired before delivery. Please try again.'],
   ['absent', 'Nothing is playing or queued in this channel.'],
   ['cleared', 'Cleared the queue before playback started.'],
   ['unexpected', 'Could not confirm /stop. Please check playback.'],
@@ -100,7 +102,7 @@ it('discards malformed, stale and misrouted controls, drains startup, then deliv
   const stop = { ...pause, type: 'stop' };
   for(const raw of ['%', JSON.stringify({ ...pause, expires: 1 }), JSON.stringify({ ...pause, channelId: 'other' }),
     JSON.stringify({ ...pause, type: 'bogus' }), JSON.stringify(pause), null]) mockRpop.mockResolvedValueOnce(raw as never);
-  mockBrpop.mockResolvedValueOnce(['key', JSON.stringify(stop)] as never);
+  mockBrpop.mockResolvedValueOnce(JSON.stringify(stop) as never);
   const events: unknown[] = [];
   await readControls('ch', ac.signal, event => {
     events.push(event);
@@ -112,7 +114,7 @@ it('discards malformed, stale and misrouted controls, drains startup, then deliv
 
 it('disconnects and propagates reader failures', async () => {
   mockRpop.mockRejectedValueOnce(new Error('redis offline') as never);
-  await expect(readControls('ch', new AbortController().signal, jest.fn())).rejects.toThrow('redis offline');
+  await expect(readControls('ch', new AbortController().signal, jest.fn<() => void>())).rejects.toThrow('redis offline');
   expect(mockDisconnect).toHaveBeenCalledTimes(1);
 });
 
@@ -123,7 +125,7 @@ it('treats disconnect during a blocking read as cancellation, not a worker failu
     ac.abort();
     return Promise.reject(new Error('disconnected'));
   });
-  const dispatch = jest.fn();
+  const dispatch = jest.fn<(event: unknown) => void>();
   await readControls('ch', ac.signal, dispatch);
   expect(dispatch).toHaveBeenCalledTimes(1);
   expect(dispatch).toHaveBeenCalledWith({ type: 'start' });

@@ -68,7 +68,7 @@ export class VoiceBot {
   audioResources: AudioResources;
   redis_queueKey: string;
   resourceLock: Mutex;
-  eventList: List<ChannelEvent | { type: 'idle' } | { type: 'start' }>;
+  eventList: List<(ChannelEvent & { claim?: () => Promise<boolean> }) | { type: 'idle' } | { type: 'start' }>;
   readyForEvents: boolean;
   private pending?: AbortController;
   private readonly lifetime = new AbortController();
@@ -326,10 +326,10 @@ export class VoiceBot {
     return !!status;
   }
 
-  async replay() {
+  async replay(interactionId?: string) {
     const song = this.nowPlaying ?? this.downloading ?? this.lastPlayed;
     if(song) {
-      return (await addSong(this.channelId, [song], true)).length === 0;
+      return (await addSong(this.channelId, [song], true, ...interactionId ? [interactionId] : [])).length === 0;
     } else {
       logConsole({ msg: 'Error: Could not replay. No now playing or last played vars are set!', type: LogType.Error });
       return false;
@@ -359,7 +359,22 @@ export class VoiceBot {
 
   startPlayback() {
     this.readyForEvents = true;
-    const reader = readControls(this.channelId, this.lifetime.signal, event => this.eventList.lpush(event));
+    const signal = this.lifetime.signal;
+    const reader = readControls(this.channelId, signal, async (event, claim) => {
+      if(event.type === 'start') return this.eventList.lpush(event);
+      const ready = Promise.withResolvers<void>();
+      const cancel = () => ready.resolve();
+      signal.addEventListener('abort', cancel, { once: true });
+      this.eventList.lpush({ ...event, claim: async () => {
+        try {
+          return await claim!();
+        } finally {
+          ready.resolve();
+        }
+      } });
+      await ready.promise;
+      signal.removeEventListener('abort', cancel);
+    });
     void Promise.all([reader, this.processEvents()]).catch(async err => {
       logConsole({ msg: `Channel events failed - ${err}`, type: LogType.Error });
       await this.stop('error').catch(error => logConsole({ msg: `Cleanup failed - ${error}`, type: LogType.Error }));
@@ -381,6 +396,7 @@ export class VoiceBot {
         continue;
       }
 
+      if(event.claim && !await event.claim()) continue;
       let accepted = false;
       try {
         switch(event.type) {
@@ -404,7 +420,7 @@ export class VoiceBot {
             accepted = await this.pause(event.type === 'unpause');
             break;
           case 'replay':
-            accepted = await this.replay();
+            accepted = await this.replay(event.interactionId);
             break;
         }
       } finally {

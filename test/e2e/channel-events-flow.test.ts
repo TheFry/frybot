@@ -45,7 +45,8 @@ describe('E2E: Redis playback controls', () => {
       expect(interaction.editReply).not.toHaveBeenCalled();
       const controller = new AbortController();
       const events: unknown[] = [];
-      await readControls(channelId, controller.signal, event => {
+      await readControls(channelId, controller.signal, async (event, claim) => {
+        expect(await claim!()).toBe(true);
         events.push(event);
         controller.abort();
       });
@@ -63,7 +64,7 @@ describe('E2E: Redis playback controls', () => {
     await client.set(entry, 'payload');
     await client.lpush(inbox, 'stale pause');
     await client.lpush(FREE_CHANNELS_KEY, channelId, channelId);
-    const interaction = createMockInteraction({ channelId });
+    const interaction = createMockInteraction({ channelId, id: randomUUID() });
     await command('stop').execute(interaction);
     expect(await client.exists(queue, entry, inbox)).toBe(0);
     expect(await client.lpos(FREE_CHANNELS_KEY, channelId)).toBeNull();
@@ -71,7 +72,7 @@ describe('E2E: Redis playback controls', () => {
   });
 
   it('does not leave a command for a future player on an empty channel', async () => {
-    const interaction = createMockInteraction({ channelId });
+    const interaction = createMockInteraction({ channelId, id: randomUUID() });
     await command('pause').execute(interaction);
     expect(await client.exists(inbox)).toBe(0);
     expect(interaction.editReply).toHaveBeenCalledWith('Nothing is playing or queued in this channel.');

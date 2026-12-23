@@ -14,6 +14,7 @@ declare module 'ioredis' {
       uuid: string,
       message: string,
       inFront?: string,
+      replayId?: string,
       callback?: Callback<string>
     ): Result<[string | object, number | object], Context>;
 

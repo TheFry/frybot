@@ -1,3 +1,15 @@
+-- Only player-initiated replays need a permit. Consume it in the same
+-- transaction as the write so stop either removes the song or prevents it.
+if ARGV[4] then
+  local permits = KEYS[1] .. ':replays'
+  local expires = tonumber(redis.call('HGET', permits, ARGV[4]))
+  redis.call('HDEL', permits, ARGV[4])
+  local now = redis.call('TIME')
+  if not expires or expires <= now[1] * 1000 + math.floor(now[2] / 1000) then
+    return {'cancelled', 0}
+  end
+end
+
 local response = {}
 response[1] = redis.pcall('JSON.SET', KEYS[2], '.', ARGV[2])
 
