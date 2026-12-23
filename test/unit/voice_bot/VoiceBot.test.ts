@@ -51,7 +51,8 @@ const mockPlayerPlay = jest.fn();
 const mockPlayerRemoveAllListeners = jest.fn();
 const mockPlayerOn = jest.fn();
 
-jest.mock('../../../src/voice_bot/encode', () => ({ encodePlayback: (stream: Readable) => stream }));
+const mockEncode = jest.fn((stream: Readable) => stream);
+jest.mock('../../../src/voice_bot/encode', () => ({ encodePlayback: mockEncode }));
 jest.mock('@discordjs/voice', () => ({
   StreamType: { OggOpus: 'ogg/opus' },
   createAudioPlayer: jest.fn().mockReturnValue({
@@ -216,11 +217,16 @@ describe('VoiceBot', () => {
     it('closes the encoder when Discord rejects a resource', async () => {
       const bot = createBot();
       const source = Readable.from(['audio']);
+      const output = Readable.from(['opus']);
+      mockEncode.mockReturnValueOnce(output);
       mockGetSong.mockResolvedValueOnce(testEntry as never);
       mockDownload.mockResolvedValueOnce(source as never);
       const { createAudioResource } = require('@discordjs/voice');
       createAudioResource.mockImplementationOnce(() => { throw new Error('invalid resource'); });
       await expect(bot.playNext()).rejects.toThrow('invalid resource');
+      expect(mockEncode).toHaveBeenCalledWith(source);
+      expect(createAudioResource).toHaveBeenCalledWith(output, expect.anything());
+      expect(output.destroyed).toBe(true);
       expect(source.destroyed).toBe(true);
       expect(mockPlayerPlay).not.toHaveBeenCalled();
     });
