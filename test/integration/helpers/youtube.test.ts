@@ -1,6 +1,10 @@
 import { describe, expect, it } from '@jest/globals';
 import * as yt from '../../../src/helpers/youtube';
-import { accessSync, rmSync } from 'fs';
+import { createWriteStream, mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { execFileSync } from 'child_process';
+import { pipeline } from 'stream/promises';
 
 const YT_TOKEN = process.env['YT_TOKEN'] || '';
 const describeIfToken = YT_TOKEN ? describe : describe.skip;
@@ -51,12 +55,6 @@ const listCases = [
   },
 ];
 
-const downloadCases = [
-  { path: './testdl1.mp3', id: 'Bwyu-SZ7g_E' },
-  { path: undefined, id: 'R6dH8iBHzb4' }
-];
-
-
 describeIfToken('Youtube Helper Tests', () => {
   it.each(searchCases)('searches for $count $type and returns $count results', async({count, type, query}) => {
     const results = await yt.search(query, count, type as 'video' | 'playlist', YT_TOKEN);
@@ -78,12 +76,26 @@ describeIfToken('Youtube Helper Tests', () => {
     expect(results).toEqual(list);
   });
 
-  it.each(downloadCases)('download/stream id $id and return read stream', async ({ id, path }) => {
-    const stream = await yt.download(id, path);
-    expect(stream.readable).toBe(true);
-    if(path) {
-      accessSync(`${path}.mp3`);
-      rmSync(`${path}.mp3`);
-    }
-  });
 });
+
+// Media retrieval uses yt-dlp, not the Data API key. Opt in with a short,
+// accessible test video so an ordinary CI run never contacts YouTube.
+const downloadId = process.env['YT_DOWNLOAD_TEST_ID'];
+const mediaTest = downloadId ? it : it.skip;
+mediaTest.each(['file', 'stdout'])('decodes audio from yt-dlp %s output', async mode => {
+  const dir = mkdtempSync(join(tmpdir(), 'frybot-'));
+  try {
+    const stream = await yt.download(downloadId!, mode === 'file' ? join(dir, 'audio') : undefined);
+    // Drain the complete download before decoding a prefix. Otherwise FFmpeg
+    // closes stdin after one second while Node is still writing (EPIPE).
+    const input = join(dir, 'download.bin');
+    await pipeline(stream, createWriteStream(input));
+    const pcm = execFileSync('ffmpeg', [
+      '-v', 'error', '-xerror', '-i', input, '-map', '0:a:0', '-t', '1',
+      '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1',
+    ], { timeout: 15000 });
+    expect(pcm.length).toBeGreaterThan(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 80000);

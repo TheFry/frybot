@@ -2,7 +2,7 @@ import axios from 'axios';
 import { ChildProcess, spawn } from 'child_process';
 import { open } from 'fs/promises';
 import { LogType, logConsole } from './logger';
-import { Readable } from 'stream';
+import { PassThrough, Readable } from 'stream';
 import { hasProperties } from './common';
 
 const SEARCH_ENDPOINT = 'https://www.googleapis.com/youtube/v3/search';
@@ -142,13 +142,14 @@ async function request(url: string, params: unknown): Promise<SearchListResponse
       params
     });
   } catch(err) {
-    if(hasProperties(err, ['response.data', 'response.status'])) {
-      const checked = err as { response: { data: unknown, status: unknown } };
-      logConsole({ msg: `${JSON.stringify(checked.response.data)}`, type: LogType.Error });
-      logConsole({ msg: `${checked.response.status}`, type: LogType.Error });
-    } else {
-      logConsole({ msg: `${err}`, type: LogType.Error });
-    }
+    // The response body and request URL can contain credentials.
+    const status = hasProperties(err, ['response.status'])
+      ? (err as { response: { status: number } }).response.status : undefined;
+    const hint = status === 403 ? ' (check API enablement, key restrictions and quota)' : '';
+    logConsole({
+      msg: `YouTube Data API ${status ? `HTTP ${status}` : 'request failed'}${hint}`,
+      type: LogType.Error,
+    });
     return;
   }
   return res.data;
@@ -250,6 +251,10 @@ export async function download(songId: string, path?: string): Promise<Readable>
   let downloadProcess: ChildProcess;
   let stderr = '';
   const args = [
+    '--ignore-config', '--no-remote-components', '--js-runtimes', 'node',
+    // The playback loop owns retries; don't multiply them inside yt-dlp.
+    '--retries', '0', '--fragment-retries', '0', '--extractor-retries', '0',
+    '--abort-on-unavailable-fragments',
     '-x',
     '--audio-format', 'mp3',
     '--force-overwrites',
@@ -266,28 +271,43 @@ export async function download(songId: string, path?: string): Promise<Readable>
   }
 
   downloadProcess.stderr?.on('data', (data) => {
-    stderr += data.toString();
+    stderr = (stderr + data.toString()).slice(-8192);
   });
+
+  // Never forward raw stderr: it can contain signed media URLs.
+  const failure = (code: number | null) => {
+    const reasons: string[] = [];
+    if (/HTTP (?:Error )?403/i.test(stderr)) reasons.push('YouTube media HTTP 403');
+    const rateLimited = /HTTP (?:Error )?429|too many requests/i.test(stderr);
+    if (rateLimited) reasons.push('HTTP 429 rate limited');
+    if (/PO[ +_-]?Token|proof of origin/i.test(stderr)) reasons.push('PO token warning');
+    if (/challenge|javascript runtime|signature solving/i.test(stderr)) reasons.push('YouTube challenge failed (check Node and yt-dlp-ejs)');
+    if (/private video|video unavailable|sign in|confirm your age/i.test(stderr)) reasons.push('video unavailable or sign-in required');
+    if (/postprocessing:|ERROR: ffmpeg/i.test(stderr)) reasons.push('FFmpeg processing failed');
+    const transient = /timed? out|timeout|connection reset|temporary failure|HTTP (?:Error )?5\d\d/i.test(stderr) || downloadProcess.killed;
+    const retryable = reasons.length === 0 && !!transient;
+    if (retryable) reasons.push('timeout or temporary network failure');
+    return Object.assign(new Error(['yt-dlp exited with code ' + code, ...reasons].join(': ')), {
+      retryable, rateLimited,
+    });
+  };
 
   if(!path) {
     if (!downloadProcess.stdout) {
        throw new Error('No stdout from yt-dlp process');
     }
     
-    // Forward process errors to the stream so the consumer can handle them
-    downloadProcess.on('error', (err) => {
-      downloadProcess.stdout?.emit('error', err);
+    // stdout can end before the process reports a failed download. Keep the
+    // consumer pending until close, even if some audio was already delivered.
+    const output = new PassThrough();
+    downloadProcess.stdout.pipe(output, { end: false });
+    downloadProcess.stdout.once('error', err => output.destroy(err));
+    downloadProcess.once('error', err => output.destroy(err));
+    downloadProcess.once('close', code => {
+      if (code !== 0) output.destroy(failure(code));
+      else output.end();
     });
-
-    // If the process exits with an error later, we need to emit that on the stream
-    // so the consumer knows the stream is incomplete/failed.
-    downloadProcess.on('close', (code) => {
-      if (code !== 0) {
-        downloadProcess.stdout?.emit('error', new Error(`yt-dlp exited with code ${code}: ${stderr}`));
-      }
-    });
-    
-    return downloadProcess.stdout;
+    return output;
   }
 
   return new Promise((resolve, reject) => {
@@ -297,9 +317,9 @@ export async function download(songId: string, path?: string): Promise<Readable>
 
     downloadProcess.on('close', async (code) => {
       if(code !== 0) {
-        logConsole({ msg: `ytdl process exited with code ${code}`, type: LogType.Error });
-        logConsole({ msg: `stderr: ${stderr}`, type: LogType.Error });
-        reject(new Error(`yt-dlp exited with code ${code}`));
+        const error = failure(code);
+        logConsole({ msg: error.message, type: LogType.Error });
+        reject(error);
       } else {
         try {
           const f = await open(`${path}.mp3`, 'r');

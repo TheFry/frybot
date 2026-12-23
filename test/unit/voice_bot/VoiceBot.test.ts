@@ -537,6 +537,16 @@ describe('VoiceBot', () => {
   });
 
   describe('static init and connect', () => {
+    it.each([null, { isVoiceBased: () => false }])('does not start downloads for an invalid channel %p', async channel => {
+      const { client } = require('../../../src/voice_bot/main');
+      client.channels.fetch.mockResolvedValueOnce(channel);
+      await expect(VoiceBot.init({
+        channelId: 'ch-1', guildId: 'guild-1', voiceAdapter: {} as never, idleTimeout: 30,
+      })).rejects.toThrow('VoiceBotInitError');
+      expect(mockGetSong).not.toHaveBeenCalled();
+      expect(mockDownload).not.toHaveBeenCalled();
+    });
+
     it('connect creates a voice connection and audio player', async () => {
       const { joinVoiceChannel, createAudioPlayer } = require('@discordjs/voice') as typeof import('@discordjs/voice');
       const result = await VoiceBot.connect({
