@@ -1,3 +1,4 @@
+import { rmSync } from 'fs';
 import { BaseInteraction, Snowflake } from 'discord.js';
 
 export interface DiscordResponse {
@@ -19,4 +20,17 @@ export async function addInteraction(interaction: BaseInteraction) {
   interactions[interaction.id] = interaction;
   const timeout = Math.max(0, interaction.createdTimestamp + INTERACTION_TIMEOUT - Date.now());
   setTimeout((interactionId: Snowflake) => { delete interactions[interactionId]; }, timeout, interaction.id);
+}
+
+export async function deliverResponse({ content, files = [], interactionId }: DiscordResponse) {
+  if (!interactionId || !content || !Array.isArray(files) || !files.every(file => typeof file === 'string')) {
+    throw new Error('Invalid interaction response');
+  }
+  const interaction = interactions[interactionId];
+  if (!interaction || !(interaction.isChatInputCommand() || interaction.isModalSubmit())) return;
+
+  await interaction.editReply({ content, files });
+  for (const file of files) {
+    rmSync(file, { force: true });
+  }
 }

@@ -93,7 +93,7 @@ async function getModalData(interaction: ButtonInteraction, videoData: yt.YTSear
 
 async function getSelection(interaction: ChatInputCommandInteraction, query: string): Promise<[yt.YTSearchResult, ButtonInteraction] | null> {
   const searchData: yt.YTSearchResult [] = await yt.search(query, 5, 'video', YT_TOKEN);
-  if(searchData === null) {
+  if(searchData.length === 0) {
     await interaction.editReply('Failed to query youtube');
     return null;
   }
@@ -206,11 +206,10 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
   };
   
   const res = (await enqueue(CLIP_QUEUE_KEY, [job]))[0];
-  if(res) {
-    if(res.error || res.status?.jsonSet !== 'OK') {
-      logConsole({ msg: `Error adding clip job - ${JSON.stringify(res)}}`, type: LogType.Error });
-      await modalData.interaction.editReply('Failed adding clip job to the processing queue.');
-    }
+  const pushed = res?.status?.listPush;
+  if(res?.error || res?.status?.jsonSet !== 'OK' || typeof pushed !== 'number' || pushed < 1) {
+    logConsole({ msg: 'Error adding clip job to the processing queue', type: LogType.Error });
+    await modalData.interaction.editReply('Failed adding clip job to the processing queue.');
   }
 }
 

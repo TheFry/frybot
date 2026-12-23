@@ -1,10 +1,9 @@
 import loadCommands from '../helpers/load-commands';
 import { Client, Collection, GatewayIntentBits, Interaction } from 'discord.js';
 import { checkVars, DiscordClient, INTERACTION_QUEUE_KEY } from '../helpers/common';
-import { addInteraction, DiscordResponse, interactions } from '../helpers/interactions';
+import { addInteraction, deliverResponse, DiscordResponse } from '../helpers/interactions';
 import { newClient as newRedisClient } from '../helpers/redis';
 import { dequeue } from '../helpers/message_queue';
-import { rmSync } from 'fs';
 import { LogType, logConsole } from '../helpers/logger';
 
 checkVars();
@@ -75,39 +74,10 @@ async function respond() {
       continue;
     }
 
-    const { content, files, interactionId } = res.message as DiscordResponse;
-    if(!content || !files || !interactionId) {
-      logConsole({ msg: `Error dequeueing from interaction queue - invalid message object\n${res}`, type: LogType.Error });
-      continue;
+    try {
+      await deliverResponse(res.message as DiscordResponse);
+    } catch(err) {
+      logConsole({ msg: `Interaction reply error - ${err}`, type: LogType.Error });
     }
-    const interaction = interactions[interactionId];
-    if(interaction) {
-      if(interaction.isChatInputCommand() || interaction.isModalSubmit()) {
-        try {
-          if(interaction.replied) {
-            await interaction.editReply({ content: content ? content : '', files: files ? files : [] });
-          } else {
-            await interaction.editReply({ content: content ? content : '', files: files ? files : [] });
-          }
-        } catch(err) {
-          logConsole({ msg: `Interaction Reply error - ${err}`, type: LogType.Error });
-          continue;
-        }
-        
-        // For now just delete files after sending
-        if(files !== undefined) {
-          files.forEach(file => {
-            try {
-              rmSync(file);
-            } catch { 
-              // TODO: handle failed file deletion
-            }
-          });
-        }
-      } else {
-        logConsole({ msg: `Didn't handle interaction type ${interaction.type}`, type: LogType.Warn });
-      }
-    }
-
   }
 }

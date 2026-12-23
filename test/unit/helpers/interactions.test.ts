@@ -1,5 +1,5 @@
 import { describe, expect, it, jest, beforeEach, afterEach } from '@jest/globals';
-import { addInteraction, interactions } from '../../../src/helpers/interactions';
+import { addInteraction, deliverResponse, interactions } from '../../../src/helpers/interactions';
 import { BaseInteraction } from 'discord.js';
 
 const CLEARLY_EXPIRED_TIMESTAMP = Date.now() - 1e9;
@@ -48,5 +48,22 @@ describe('addInteraction', () => {
     await addInteraction(mockInteraction('456', CLEARLY_EXPIRED_TIMESTAMP));
     jest.runAllTimers();
     expect(interactions['456']).toBeUndefined();
+  });
+});
+
+describe('clip responses', () => {
+  it('delivers an attachment-free failure to the original modal', async () => {
+    const editReply = jest.fn();
+    interactions['789'] = {
+      isChatInputCommand: () => false,
+      isModalSubmit: () => true,
+      editReply,
+    } as unknown as BaseInteraction;
+    try {
+      await deliverResponse({ interactionId: '789', content: 'Error trimming file.' });
+      expect(editReply).toHaveBeenCalledWith({ content: 'Error trimming file.', files: [] });
+    } finally {
+      delete interactions['789'];
+    }
   });
 });

@@ -10,7 +10,12 @@ import { LogType, logConsole } from '../helpers/logger';
 export async function clip(job: ClipJob) {
   const rawPath = `${MEDIA_DIR}/${randomBytes(8).toString('base64url')}`;
   const outputPath = `${MEDIA_DIR}/${randomBytes(8).toString('base64url')}.mp3`;
-  const ytStream = await yt.download(job.video.id, rawPath);
+  const ytStream = await yt.download(job.video.id, rawPath).catch(async err => {
+    await enqueue(INTERACTION_QUEUE_KEY, [
+      { interactionId: job.interactionId, content: 'Error downloading audio.' },
+    ]);
+    throw err;
+  });
 
   logConsole({ msg: `Processing clip job interactionId=${job.interactionId} videoId=${job.video.id} startTime=${job.startTime} duration=${job.duration}` });
   ffmpeg(ytStream)

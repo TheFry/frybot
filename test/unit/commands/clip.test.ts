@@ -131,8 +131,8 @@ describe('clip command', () => {
       );
     });
 
-    it('does not enqueue when YouTube search returns null', async () => {
-      yt.search.mockResolvedValueOnce(null as never);
+    it('does not enqueue when YouTube search returns no results', async () => {
+      yt.search.mockResolvedValueOnce([]);
       const mockMsg = createMockMessage();
       const interaction = createMockInteraction({ queryString: 'test search' });
       (interaction.editReply as ReturnType<typeof jest.fn>).mockResolvedValueOnce(mockMsg as never);
@@ -324,8 +324,9 @@ describe('clip command', () => {
       expect(mockEnqueue).toHaveBeenCalled();
     });
 
-    it('skips error logging when enqueue returns undefined result (line 209 false branch)', async () => {
-      mockEnqueue.mockResolvedValueOnce([undefined] as never);
+    it.each([undefined, { status: { jsonSet: 'OK', listPush: { err: 'failed' } } }])(
+      'reports an incomplete enqueue: %j', async result => {
+      mockEnqueue.mockResolvedValueOnce([result] as never);
 
       const mockMsg = createMockMessage();
       const btnInteraction = createMockButtonInteraction('select', 'Select');
@@ -346,7 +347,8 @@ describe('clip command', () => {
       await execute(interaction);
 
       const { logConsole } = require('../../../src/helpers/logger') as { logConsole: ReturnType<typeof jest.fn> };
-      expect(logConsole).not.toHaveBeenCalled();
+      expect(logConsole).toHaveBeenCalled();
+      expect(modalSubmission.editReply).toHaveBeenCalledWith('Failed adding clip job to the processing queue.');
     });
   });
 });

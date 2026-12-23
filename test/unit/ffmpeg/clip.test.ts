@@ -119,6 +119,9 @@ describe('clip function', () => {
     mockDownload.mockRejectedValue(new Error('download failed') as never);
 
     await expect(clip(testJob)).rejects.toThrow('download failed');
+    expect(mockEnqueue).toHaveBeenCalledWith('frybot:interaction-queue', [
+      { interactionId: '999', content: 'Error downloading audio.' },
+    ]);
   });
 });
 
