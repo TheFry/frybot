@@ -23,6 +23,7 @@ import { dequeue } from '../helpers/message_queue';
 import { Mutex } from 'async-mutex';
 import { List } from '../helpers/list';
 import { ChannelEvent } from '../helpers/common';
+import { acknowledgeControl, readControls } from '../helpers/controls';
 import { LogType, logConsole } from '../helpers/logger';
 import { Readable } from 'stream';
 
@@ -67,7 +68,7 @@ export class VoiceBot {
   audioResources: AudioResources;
   redis_queueKey: string;
   resourceLock: Mutex;
-  eventList: List<ChannelEvent | { type: 'idle' }>;
+  eventList: List<(ChannelEvent & { claim?: () => Promise<boolean> }) | { type: 'idle' } | { type: 'start' }>;
   readyForEvents: boolean;
   private pending?: AbortController;
   private readonly lifetime = new AbortController();
@@ -278,7 +279,7 @@ export class VoiceBot {
   }
 
 
-  async stop(reason: 'stop' | 'idle' | 'error' = 'stop') {
+  async stop(reason: 'stop' | 'idle' | 'error' | 'cleared' = 'stop') {
     if(!this.isConnected) return;
     this.isConnected = false;
     this.readyForEvents = false;
@@ -306,7 +307,8 @@ export class VoiceBot {
     const currentState = this.audioResources.player.state.status;
     this.pauseRequested = !unpause;
     // During a download or buffering, apply pause on the Playing transition.
-    if(currentState === AudioPlayerStatus.Idle || currentState === AudioPlayerStatus.Buffering) return;
+    if(currentState === AudioPlayerStatus.Idle || currentState === AudioPlayerStatus.Buffering) return true;
+    if(currentState === (unpause ? AudioPlayerStatus.Playing : AudioPlayerStatus.Paused)) return true;
     let status;
     if(unpause && currentState === AudioPlayerStatus.Paused) {
       status = this.audioResources.player.unpause();
@@ -321,14 +323,16 @@ export class VoiceBot {
       const msg = `Queue is ${unpause ? 'unpaused' : 'paused'}`;
       logConsole({ msg: `Channel ${this.channelId} - ${msg}`, type: LogType.Debug }); 
     }
+    return !!status;
   }
 
-  async replay() {
+  async replay(interactionId?: string) {
     const song = this.nowPlaying ?? this.downloading ?? this.lastPlayed;
     if(song) {
-      await addSong(this.channelId, [song], true);
+      return (await addSong(this.channelId, [song], true, ...interactionId ? [interactionId] : [])).length === 0;
     } else {
       logConsole({ msg: 'Error: Could not replay. No now playing or last played vars are set!', type: LogType.Error });
+      return false;
     }
   }
 
@@ -353,28 +357,74 @@ export class VoiceBot {
   }
 
 
+  startPlayback() {
+    this.readyForEvents = true;
+    const signal = this.lifetime.signal;
+    const reader = readControls(this.channelId, signal, async (event, claim) => {
+      if(event.type === 'start') return this.eventList.lpush(event);
+      const ready = Promise.withResolvers<void>();
+      const cancel = () => ready.resolve();
+      signal.addEventListener('abort', cancel, { once: true });
+      this.eventList.lpush({ ...event, claim: async () => {
+        try {
+          return await claim!();
+        } finally {
+          ready.resolve();
+        }
+      } });
+      await ready.promise;
+      signal.removeEventListener('abort', cancel);
+    });
+    void Promise.all([reader, this.processEvents()]).catch(async err => {
+      logConsole({ msg: `Channel events failed - ${err}`, type: LogType.Error });
+      await this.stop('error').catch(error => logConsole({ msg: `Cleanup failed - ${error}`, type: LogType.Error }));
+    });
+  }
+
   async processEvents(): Promise<void> {
+    let starting = true;
     while(this.readyForEvents) {
       const event = await this.eventList.brpop();
       if(!event) continue;
-      
-      switch(event.type) {
-        case 'idle':
-        case 'stop':
-          await this.stop(event.type);
-          break;
-        case 'skip':
-          void this.advance(true);
-          break;
-        case 'pause':
-          await this.pause(false);
-          break;
-        case 'unpause':
-          await this.pause(true);
-          break;
-        case 'replay':
-          await this.replay();
-          break;
+      if(event.type === 'start') {
+        if(starting) void this.advance();
+        starting = false;
+        continue;
+      }
+      if(event.type === 'idle') {
+        await this.stop('idle');
+        continue;
+      }
+
+      if(event.claim && !await event.claim()) continue;
+      let accepted = false;
+      try {
+        switch(event.type) {
+          case 'stop':
+            // Submitted controls have already cleared the queue atomically.
+            await this.stop(event.interactionId ? 'cleared' : 'stop');
+            accepted = true;
+            break;
+          case 'skip':
+            // Before the first advance, there is no pending request for skip
+            // to supersede. Consume the first song rather than playing it.
+            if(starting && event.interactionId) {
+              accepted = !!(await getSong(this.channelId, -1));
+            } else {
+              void this.advance(true);
+              accepted = true;
+            }
+            break;
+          case 'pause':
+          case 'unpause':
+            accepted = await this.pause(event.type === 'unpause');
+            break;
+          case 'replay':
+            accepted = await this.replay(event.interactionId);
+            break;
+        }
+      } finally {
+        if(event.interactionId) await acknowledgeControl(event.interactionId, accepted);
       }
     }
   }

@@ -21,7 +21,6 @@ export interface ClipJob {
 
 export const FREE_CHANNELS_KEY = 'frybot:free-channels';
 export const WATCHED_CHANNELS_KEY = 'frybot:reserved-channels';
-export const CHANNEL_EVENT_KEY = 'discord:channel-events';
 export const CLIP_QUEUE_KEY =  'frybot:clip-jobs-queue';
 export const INTERACTION_QUEUE_KEY = 'frybot:interaction-queue';
 export const MEDIA_DIR = '/frybot_media';

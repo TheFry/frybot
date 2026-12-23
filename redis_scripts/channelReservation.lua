@@ -44,6 +44,7 @@ end
 -- error. Check for late arrivals before releasing, in the same transaction.
 redis.call('SREM', watched, channel)
 redis.call('DEL', owner, claim)
-if action ~= 'retry' then redis.call('DEL', controls) end
+-- A late /play may have its own controls waiting for the next worker.
+if not hasWork then redis.call('DEL', controls) end
 if hasWork or action == 'error' then redis.call('LPUSH', free, channel) end
 return 0

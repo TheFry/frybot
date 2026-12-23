@@ -3,7 +3,6 @@ import { describe, expect, it, jest, beforeEach } from '@jest/globals';
 // ─── Mock control references ──────────────────────────────────────────────────
 // Declared at module scope so factories can close over them.
 
-const mockSubscriberOn = jest.fn();
 const mockGet = jest.fn();
 const mockReservation = jest.fn();
 const mockSmembers = jest.fn();
@@ -25,12 +24,9 @@ jest.mock('../../../src/helpers/redis', () => ({
     get: mockGet,
     channelReservation: mockReservation,
     smembers: mockSmembers,
-    // Both reserveChannels (blmove) and watchChannelEvents (subscribe) call duplicate().
-    // Returning a single object with both methods is sufficient for these tests.
     duplicate: jest.fn().mockReturnValue({
       blmove: mockFreeClientBlmove,
-      on: mockSubscriberOn,
-      subscribe: jest.fn(),
+      on: jest.fn(),
     }),
     on: jest.fn(),
   } as never),
@@ -39,12 +35,7 @@ jest.mock('../../../src/helpers/redis', () => ({
 jest.mock('../../../src/voice_bot/VoiceBot', () => ({
   VoiceBot: {
     init: jest.fn().mockResolvedValue({
-      advance: jest.fn().mockResolvedValue(undefined as never),
-      eventList: { lpush: jest.fn() },
-      processEvents: jest.fn().mockResolvedValue(undefined as never),
-      readyForEvents: false,
-      cleanupAudio: jest.fn(),
-      releaseChannel: jest.fn().mockResolvedValue(undefined as never),
+      startPlayback: jest.fn(),
     } as never),
   },
   connectedGuilds: {},
@@ -85,12 +76,7 @@ function loadFresh() {
 /** Returns a minimal bot stub accepted by initChannel after VoiceBot.init. */
 function makeBotStub() {
   return {
-    advance: jest.fn().mockResolvedValue(undefined as never),
-    eventList: { lpush: jest.fn() },
-    processEvents: jest.fn().mockResolvedValue(undefined as never),
-    readyForEvents: false,
-    cleanupAudio: jest.fn(),
-    releaseChannel: jest.fn().mockResolvedValue(undefined as never),
+    startPlayback: jest.fn(),
   };
 }
 
@@ -175,7 +161,7 @@ describe('voice_bot/main — reserveChannels', () => {
       client.emit('clientReady', client);
       await initCalled;
       // One setImmediate lets the lines after `await VoiceBot.init()` in
-      // initChannel run (setting connectedGuilds and calling advance).
+      // initChannel run (setting connectedGuilds and calling startPlayback).
       await new Promise(resolve => setImmediate(resolve));
 
       expect(VoiceBot.init).toHaveBeenCalledWith(expect.objectContaining({
@@ -185,12 +171,11 @@ describe('voice_bot/main — reserveChannels', () => {
       expect(connectedGuilds['guild-1']).toBe(true);
     });
 
-    it('preserves commands during connection and dispatches while the first download is pending', async () => {
+    it('starts the control reader exactly once after connection', async () => {
       const { client, VoiceBot } = loadFresh();
       const bot = makeBotStub();
       const { promise, resolve } = Promise.withResolvers<typeof bot>();
       const started = Promise.withResolvers<void>();
-      bot.advance.mockReturnValueOnce(new Promise(() => {}));
       mockSmembers.mockResolvedValueOnce(['ch-1'] as never);
       mockGet.mockResolvedValueOnce('guild-1' as never);
       VoiceBot.init.mockImplementationOnce(() => {
@@ -199,17 +184,10 @@ describe('voice_bot/main — reserveChannels', () => {
       });
       client.emit('clientReady', client);
       await started.promise;
-      const publish = mockSubscriberOn.mock.calls.find(([name]) => name === 'message')![1] as
-        (channel: string, payload: string) => Promise<void>;
-      const pause = { type: 'pause', channelId: 'ch-1' };
-      const stop = { type: 'stop', channelId: 'ch-1' };
-      await publish('discord:channel-events', JSON.stringify(pause));
+      expect(bot.startPlayback).not.toHaveBeenCalled();
       resolve(bot);
       await new Promise(done => setImmediate(done));
-      expect(bot.advance).toHaveBeenCalledTimes(1);
-      expect(bot.processEvents).toHaveBeenCalledTimes(1);
-      await publish('discord:channel-events', JSON.stringify(stop));
-      expect(bot.eventList.lpush.mock.calls).toEqual([[pause], [stop]]);
+      expect(bot.startPlayback).toHaveBeenCalledTimes(1);
     });
 
     it('releases channel without setting connectedGuilds when VoiceBot.init throws', async () => {

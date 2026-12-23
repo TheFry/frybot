@@ -1,7 +1,7 @@
 import { setTimeout } from 'timers/promises';
 import { Redis } from 'ioredis';
 import { Client, GatewayIntentBits, Snowflake } from 'discord.js';
-import { DiscordClient, CHANNEL_EVENT_KEY, ChannelEvent, WATCHED_CHANNELS_KEY, FREE_CHANNELS_KEY } from '../helpers/common';
+import { DiscordClient, WATCHED_CHANNELS_KEY, FREE_CHANNELS_KEY } from '../helpers/common';
 import { newClient as newRedisClient } from '../helpers/redis';
 import { VoiceBot, voicebotList, connectedGuilds } from './VoiceBot';
 import { reservation } from './reservation';
@@ -10,8 +10,6 @@ import { LogType, logConsole } from '../helpers/logger';
 const DC_TOKEN = process.env['DC_TOKEN'] || '';
 export const client: DiscordClient = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] }) as DiscordClient;
 const watchQueues = true;
-// Buffer only for channels this worker is claiming, not every Pub/Sub message.
-const starting = new Map<Snowflake, ChannelEvent[]>();
 
 
 client.login(DC_TOKEN)
@@ -24,7 +22,6 @@ client.login(DC_TOKEN)
 client.once('clientReady', async () => {
   logConsole({ msg: 'Client logged in!' });
   const redisClient = await newRedisClient();
-  await watchChannelEvents(redisClient);
   void reserveChannels(redisClient);
 });
 
@@ -59,21 +56,12 @@ async function reserveChannels(redisClient: Redis) {
 
     connectedGuilds[guildId] = true;
     const bot = voicebotList[channelId] as VoiceBot;
-    for(const event of starting.get(channelId) ?? []) bot.eventList.lpush(event);
-    bot.readyForEvents = true;
-    void bot.processEvents().catch(err => logConsole({ msg: `Channel events failed - ${err}`, type: LogType.Error }));
-    // Do not block commands or other channel reservations behind yt-dlp.
-    void bot.advance();
+    bot.startPlayback();
     logConsole({ msg: `Success! Watching channel ${channelId}` });
   };
 
   const tryChannel = async(channelId: Snowflake, action: 'recover' | 'claim') => {
-    starting.set(channelId, []);
-    try {
-      if(await reservation(redisClient, channelId, botId, action)) await initChannel(channelId);
-    } finally {
-      starting.delete(channelId);
-    }
+    if(await reservation(redisClient, channelId, botId, action)) await initChannel(channelId);
   };
 
   const freeChannelsClient = redisClient.duplicate();
@@ -106,34 +94,4 @@ async function reserveChannels(redisClient: Redis) {
       await setTimeout(1000);
     }
   }
-}
-
-
-async function watchChannelEvents(redisClient: Redis) {
-  const subscriber = redisClient.duplicate();
-
-  subscriber.on('message', async (channel, message) => {
-    let event: ChannelEvent;
-    try {
-      event = JSON.parse(message) as ChannelEvent;
-    } catch {
-      logConsole({ msg: 'Channel event subscriber error - failed to parse message', type: LogType.Warn });
-      return;
-    }
-
-    if(!event?.type || !event.channelId) {
-      logConsole({ msg: `Channel event subscriber error - Invalid event\n${JSON.stringify(event, null, 2)}`, type: LogType.Warn });
-      return;
-    }
-
-    const bot = voicebotList[event.channelId];
-
-    if(bot?.readyForEvents) bot.eventList.lpush(event);
-    else starting.get(event.channelId)?.push(event);
-  });
-
-  subscriber.on('error', (err) => {
-    logConsole({ msg: `Channel event subscriber error - ${err}`, type: LogType.Error });
-  });
-  await subscriber.subscribe(CHANNEL_EVENT_KEY);
 }

@@ -39,7 +39,12 @@ Voice bots watch redis for discord channels that have an active queue but no voi
 
 Each bot can reserve multiple channels (as long as they're in separate guilds - [See here](#why-would-you-need-multiple-bots)), and will watch those channels for queued music. If there is a song in the queue, the bot will download the required audio data and stream it to discord. This is currently done using youtube, but the aim is to make this modular enough to switch youtube out with whatever media provider a user wants. Bots will clean up audio resources if a queue has been empty for a configurable amount of time.
 
-Voice bots are subscribed to stop and skip command events, so redis will trigger a function in the voice bot to handle this when the command is sent to the interaction processor. 
+Playback controls use a per-channel Redis inbox and per-interaction acknowledgements.
+**Upgrade the command processor and all voice workers together.** Stop the old
+command processor first, stop the old workers, then start the new workers
+before restarting command intake. Do not mix the previous Pub/Sub protocol
+with the new inbox protocol. See [playback control delivery](doc/playback-controls.md)
+for timeout, queue clearing and recovery semantics.
 
 ### FFMPEG Processor
 

@@ -29,14 +29,15 @@ export interface EnqueueOptions {
 }
 
 
-export async function enqueue(queueKey: string, messages: unknown[], inFront = false) {
+export async function enqueue(queueKey: string, messages: unknown[], inFront = false, replayId?: string) {
   const responses: Array<EnqueueResponse> = [];
   for(const message of messages) {
     const uuid = randomBytes(8).toString('base64url');
     const entryKey = `${queueKey}-entry:${uuid}`;
     let status;
     try {
-      status = await redisClient?.enqueue(queueKey, entryKey, uuid, JSON.stringify(message), inFront.toString());
+      status = await redisClient?.enqueue(queueKey, entryKey, uuid, JSON.stringify(message), inFront.toString(),
+        ...replayId ? [replayId] : []);
     } catch(err) {
       responses.push({ entryKey, message, error: `${err}` });
       continue;

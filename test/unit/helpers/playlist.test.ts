@@ -28,6 +28,13 @@ describe('playlist', () => {
   });
 
   describe('addSong', () => {
+    it('forwards the replay permit and rejects a cancelled write', async () => {
+      const entry = { youtubeVideoId: 'v1', youtubeVideoTitle: 'Song', interactionId: 'original' };
+      mockEnqueue.mockResolvedValueOnce([{ message: entry, status: { jsonSet: 'cancelled', listPush: 0 } }] as never);
+      expect(await addSong('ch', [entry], true, 'permit')).toHaveLength(1);
+      expect(mockEnqueue).toHaveBeenCalledWith('discord:channel:ch:queue', [entry], true, 'permit');
+    });
+
     it('returns empty array on successful enqueue', async () => {
       mockEnqueue.mockResolvedValue([{
         message: { youtubeVideoId: 'v1', youtubeVideoTitle: 'Song', interactionId: 'i1' },

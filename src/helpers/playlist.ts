@@ -12,9 +12,9 @@ export interface PlaylistEntry {
 }
 
 
-export async function addSong(channelId: Snowflake, songs: PlaylistEntry[], inFront = false): Promise<Array<DiscordResponse>> {
+export async function addSong(channelId: Snowflake, songs: PlaylistEntry[], inFront = false, replayId?: string): Promise<Array<DiscordResponse>> {
   const queueKey = `discord:channel:${channelId}:queue`;
-  const responses = await queue.enqueue(queueKey, songs, inFront);
+  const responses = await queue.enqueue(queueKey, songs, inFront, ...replayId ? [replayId] : []);
   const discordResponses: DiscordResponse [] = [];
   for(const response of responses) {
     const status = response.status;

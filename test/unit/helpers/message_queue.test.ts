@@ -32,6 +32,12 @@ describe('message_queue unit', () => {
   });
 
   describe('enqueue', () => {
+    it('sends the replay permit in the same Redis operation as the song', async () => {
+      mockEnqueue.mockResolvedValueOnce(['OK', 1] as never);
+      await enqueue('q', [{ data: 1 }], true, 'permit');
+      expect(mockEnqueue).toHaveBeenCalledWith('q', expect.any(String), expect.any(String), '{"data":1}', 'true', 'permit');
+    });
+
     it('returns success response on enqueue', async () => {
       mockEnqueue.mockResolvedValue(['OK', 1] as never);
       const result = await enqueue('q', [{ data: 1 }]);
