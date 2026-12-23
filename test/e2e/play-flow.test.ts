@@ -16,7 +16,9 @@ const GUILD_KEY = `discord:channel:${TEST_CHANNEL_ID}:guild-id`;
 // Exercise the real command, Redis queue, playlist and voice worker. Replace
 // external YouTube/Discord boundaries, including main's top-level login.
 jest.mock('../../src/voice_bot/main', () => ({ client: {} }));
+jest.mock('../../src/voice_bot/encode', () => ({ encodePlayback: (stream: Readable) => stream }));
 jest.mock('@discordjs/voice', () => ({
+  StreamType: { OggOpus: 'ogg/opus' },
   AudioPlayerStatus: { Idle: 'idle' },
   createAudioResource: jest.fn((stream: Readable) => ({ stream })),
 }));
