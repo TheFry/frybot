@@ -14,3 +14,7 @@ Allow 512 MiB per voice worker (previously 128 MiB): one download/encode
 peaked around 326 MiB. This is not a concurrency guarantee. The three workers,
 processor and clip task now reserve 2176 MiB total. Verify capacity, shared
 media permissions and service discovery before rollout.
+
+BuildKit is required. All tasks pull on startup, including manual submissions
+using the default mutable prod tag. The registry must therefore be reachable
+even if the node has cached an older image.

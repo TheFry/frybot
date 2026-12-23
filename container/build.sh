@@ -17,7 +17,7 @@ if [[ ${DEPLOY:-0} == 1 ]]; then
   nomad job validate -var="image=$remote:$tag" "$job"
 fi
 
-docker build -t "$app:$tag" -t "$app:latest" -f Dockerfile ..
+DOCKER_BUILDKIT=1 docker build -t "$app:$tag" -t "$app:latest" -f Dockerfile ..
 if [[ ${PUSH:-0} == 1 || ${DEPLOY:-0} == 1 ]]; then
   tags=("$tag")
   if [[ ${DEBUG:-0} == 1 ]]; then

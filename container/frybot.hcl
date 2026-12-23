@@ -19,6 +19,7 @@ job "frybot" {
 
       config {
         image = var.image
+        force_pull = true
         args = [ "built/cmd_processor/main.js" ]
       }
 
@@ -61,6 +62,7 @@ job "frybot" {
 
       config {
         image = var.image
+        force_pull = true
         args = [ "built/voice_bot/main.js" ]
       }
 
@@ -93,6 +95,7 @@ job "frybot" {
 
       config {
         image = var.image
+        force_pull = true
         args = [ "built/voice_bot/main.js" ]
       }
 
@@ -125,6 +128,7 @@ job "frybot" {
 
       config {
         image = var.image
+        force_pull = true
         args = [ "built/voice_bot/main.js" ]
       }
 
@@ -157,6 +161,7 @@ job "frybot" {
 
       config {
         image = var.image
+        force_pull = true
         args = [ "built/ffmpeg/main.js" ]
       }
 
