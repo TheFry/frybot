@@ -1,4 +1,13 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { execFileSync } from 'child_process';
+import { createReadStream, mkdtempSync, readdirSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { BaseInteraction } from 'discord.js';
+import * as common from '../../src/helpers/common';
+import * as yt from '../../src/helpers/youtube';
+import { clip } from '../../src/ffmpeg/clip';
+import { deliverResponse, interactions } from '../../src/helpers/interactions';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { Redis } from 'ioredis';
 import { newClient } from '../../src/helpers/redis';
 import { dequeue, enqueue } from '../../src/helpers/message_queue';
@@ -30,45 +39,51 @@ describe('E2E: Clip flow', () => {
     client.disconnect();
   });
 
-  it('simulates full clip pipeline: command -> clip queue -> response queue', async () => {
-    // Step 1: Enqueue a clip job (simulating what the clip command does)
-    const job: ClipJob = {
-      video: { name: 'Test Video', id: 'abc123', type: 'video' },
-      startTime: '00:00:00',
-      duration: 5,
-      interactionId: 'test-interaction',
-    };
-    const enqRes = await enqueue(TEST_CLIP_KEY, [job]);
-    expect(enqRes[0].error).toBeUndefined();
-    expect(enqRes[0].status?.jsonSet).toBe('OK');
-    expect(enqRes[0].status?.listPush).toBeGreaterThan(0);
-
-    // Verify it's in the queue
-    const clipJobs = await dequeue(TEST_CLIP_KEY, 1);
-    expect(clipJobs).toHaveLength(1);
-    expect(clipJobs[0].error).toBeUndefined();
-    expect((clipJobs[0].message as ClipJob).video.id).toBe('abc123');
-
-    // Step 2: Simulate ffmpeg completing and enqueuing response
-    const response: DiscordResponse = {
-      interactionId: 'test-interaction',
-      content: 'Here is your file',
-      files: ['/frybot_media/output.mp3'],
-    };
-    const respEnq = await enqueue(TEST_INTERACTION_KEY, [response]);
-    expect(respEnq[0].error).toBeUndefined();
-    expect(respEnq[0].status?.jsonSet).toBe('OK');
-
-    // Step 3: Verify the response is in the interaction queue
-    const responses = await dequeue(TEST_INTERACTION_KEY, 1);
-    expect(responses).toHaveLength(1);
-    expect(responses[0].error).toBeUndefined();
-
-    const msg = responses[0].message as DiscordResponse;
-    expect(msg.interactionId).toBe('test-interaction');
-    expect(msg.content).toBe('Here is your file');
-    expect(msg.files).toContain('/frybot_media/output.mp3');
-  });
+  it('trims real audio, queues the response and removes the delivered file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'frybot-e2e-'));
+    const id = 'test-interaction';
+    try {
+      jest.replaceProperty(common, 'MEDIA_DIR', dir as typeof common.MEDIA_DIR);
+      jest.replaceProperty(common, 'INTERACTION_QUEUE_KEY', TEST_INTERACTION_KEY as typeof common.INTERACTION_QUEUE_KEY);
+      jest.spyOn(yt, 'download').mockImplementation(async (_id, path) => {
+        const file = path + '.mp3';
+        execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=4', file]);
+        return createReadStream(file);
+      });
+      const job: ClipJob = {
+        video: { name: 'Test Video', id: 'abc123', type: 'video' },
+        startTime: '00:00:01', duration: 1, interactionId: id,
+      };
+      const [queued] = await enqueue(TEST_CLIP_KEY, [job]);
+      expect(queued.status?.jsonSet).toBe('OK');
+      expect(queued.status?.listPush).toBeGreaterThan(0);
+      const [item] = await dequeue(TEST_CLIP_KEY, 1);
+      expect(item.message).toEqual(job);
+      await clip(item.message as ClipJob);
+      const [response] = await dequeue(TEST_INTERACTION_KEY, 1);
+      expect(response.error).toBeUndefined();
+      const message = response.message as DiscordResponse;
+      expect(message.interactionId).toBe(id);
+      expect(message.content).toBe('Here is your file');
+      expect(message.files).toHaveLength(1);
+      const editReply = jest.fn(async ({ files }: { files: string[] }) => {
+        const pcm = execFileSync('ffmpeg', [
+          '-v', 'error', '-xerror', '-i', files[0], '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1',
+        ]);
+        // One second of 8 kHz mono 16-bit PCM, allowing MP3 frame padding.
+        expect(pcm.length).toBeGreaterThan(15000);
+        expect(pcm.length).toBeLessThan(17000);
+      });
+      interactions[id] = { isChatInputCommand: () => false, isModalSubmit: () => true, editReply } as unknown as BaseInteraction;
+      await deliverResponse(message);
+      expect(editReply).toHaveBeenCalledTimes(1);
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      delete interactions[id];
+      jest.restoreAllMocks();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15000);
 
   it('enqueues multiple clip jobs and dequeues them in order', async () => {
     const jobs: ClipJob[] = [

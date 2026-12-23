@@ -81,19 +81,22 @@ async function getModalData(interaction: ButtonInteraction, videoData: yt.YTSear
     return null;
   }
   
-  await submission.update('Trimming Video...');
   const startTime = timeConverter(submission.fields.getTextInputValue(startTimeId));
   const duration = Number(submission.fields.getTextInputValue(durationId));
   const link = submission.fields.getTextInputValue(urlId);
   
-  if(isNaN(duration) || duration <= 0) return null;
+  if(!Number.isFinite(duration) || duration <= 0) {
+    await submission.update('Enter a positive clip duration in seconds.');
+    return null;
+  }
+  await submission.update('Trimming Video...');
   return { link, startTime, duration, interaction: submission };
 }
 
 
 async function getSelection(interaction: ChatInputCommandInteraction, query: string): Promise<[yt.YTSearchResult, ButtonInteraction] | null> {
   const searchData: yt.YTSearchResult [] = await yt.search(query, 5, 'video', YT_TOKEN);
-  if(searchData === null) {
+  if(searchData.length === 0) {
     await interaction.editReply('Failed to query youtube');
     return null;
   }
@@ -154,7 +157,7 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
   try {
     const url = new URL(q);
     if(!url.searchParams.has('v')) {
-      await interaction.editReply(`${q} is not a valid youtube video link`);
+      await interaction.reply(`${q} is not a valid youtube video link`);
       return;
     }
     selection = {
@@ -206,11 +209,10 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
   };
   
   const res = (await enqueue(CLIP_QUEUE_KEY, [job]))[0];
-  if(res) {
-    if(res.error || res.status?.jsonSet !== 'OK') {
-      logConsole({ msg: `Error adding clip job - ${JSON.stringify(res)}}`, type: LogType.Error });
-      await modalData.interaction.editReply('Failed adding clip job to the processing queue.');
-    }
+  const pushed = res?.status?.listPush;
+  if(res?.error || res?.status?.jsonSet !== 'OK' || typeof pushed !== 'number' || pushed < 1) {
+    logConsole({ msg: 'Error adding clip job to the processing queue', type: LogType.Error });
+    await modalData.interaction.editReply('Failed adding clip job to the processing queue.');
   }
 }
 
