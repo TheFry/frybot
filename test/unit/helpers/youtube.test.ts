@@ -266,6 +266,24 @@ describe('youtube unit', () => {
       mockOpen.mockResolvedValue({ createReadStream: () => mockStream } as never);
     });
 
+    it.each([
+      ['HTTP Error 429', 'rate limited', false, true],
+      ['HTTP Error 403: Forbidden; missing PO Token; timeout', '403: PO token warning', false, false],
+      ['Private video', 'unavailable', false, false],
+      ['ERROR: Postprocessing: failed', 'FFmpeg', false, false],
+      ['Connection reset', 'temporary network', true, false],
+      ['HTTP Error 503', 'temporary network', true, false],
+      ['unknown', 'exited', false, false],
+    ] as const)('classifies %s without disclosing URLs', async (message, reason, retryable, rateLimited) => {
+      const proc = makeProcess();
+      mockSpawn.mockReturnValueOnce(proc);
+      const result = yt.download('v1', '/tmp/test');
+      proc.stderr.emit('data', message + ' https://example.org/?secret=token');
+      proc.emit('close', 1);
+      await expect(result).rejects.toMatchObject({ message: expect.stringContaining(reason), retryable, rateLimited });
+      await expect(result).rejects.not.toThrow('secret');
+    });
+
     it('uses Node for challenges and distinguishes a media 403 without exposing signed URLs', async () => {
       const proc = makeProcess();
       mockSpawn.mockReturnValueOnce(proc);
@@ -275,7 +293,7 @@ describe('youtube unit', () => {
       await expect(result).rejects.toThrow(/yt-dlp.*403/);
       await expect(result).rejects.not.toThrow('secret');
       expect(mockSpawn).toHaveBeenCalledWith('yt-dlp',
-        expect.arrayContaining(['--js-runtimes', 'node']), expect.anything());
+        expect.arrayContaining(['--js-runtimes', 'node', '--no-remote-components', '--retries', '0']), expect.anything());
     });
 
     it('rejects when process exits with non-zero code', async () => {

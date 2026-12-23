@@ -62,10 +62,28 @@ A Data API 403 during search or metadata lookup is separate from a media
 HTTP 403 during playback. Check key restrictions, API enablement and quota
 for the former. For the latter, check video availability from the worker
 network, then verify yt-dlp, its matching EJS package and Node. The image
-pins both Alpine packages; refresh them together when updating the image.
+pins the official Python zipapp (including the matching EJS solver). When
+updating, verify the upstream release SHA-256 and bundled EJS version.
+A PO token warning is a diagnostic clue, not proof of the reason for a 403.
 Do not post API keys, cookies or signed media URLs in bug reports.
 
 With the integration Redis service running, set `YT_DOWNLOAD_TEST_ID` to
 a short, accessible test video you have permission to use and run
 `npm run test:integration -- --runInBand`. This exercises yt-dlp and FFmpeg
 without a Data API key. Set `YT_TOKEN` separately for live metadata tests.
+
+
+Run a single audio download from the production image on the worker network
+without Discord credentials, Redis, a Data API key or a deployment. From
+the repository root (BuildKit required), using Blender's Big Buck Bunny:
+
+```sh
+docker build -f container/Dockerfile -t frybot:smoke .
+docker run --rm frybot:smoke node smoke.cjs YE7VzlLtp-4
+```
+
+The check prints runtime versions and decodes up to one second of the
+downloaded audio with FFmpeg. It exits nonzero on failure and removes its
+temporary files. Use a short public video you have permission to download
+if substituting another ID. A pass on another network doesn't verify the
+worker's egress path.

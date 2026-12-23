@@ -251,7 +251,10 @@ export async function download(songId: string, path?: string): Promise<Readable>
   let downloadProcess: ChildProcess;
   let stderr = '';
   const args = [
-    '--js-runtimes', 'node',
+    '--ignore-config', '--no-remote-components', '--js-runtimes', 'node',
+    // The playback loop owns retries; don't multiply them inside yt-dlp.
+    '--retries', '0', '--fragment-retries', '0', '--extractor-retries', '0',
+    '--abort-on-unavailable-fragments',
     '-x',
     '--audio-format', 'mp3',
     '--force-overwrites',
@@ -273,13 +276,20 @@ export async function download(songId: string, path?: string): Promise<Readable>
 
   // Never forward raw stderr: it can contain signed media URLs.
   const failure = (code: number | null) => {
-    let reason = '';
-    if (/HTTP (?:Error )?403/i.test(stderr)) {
-      reason = ': YouTube media HTTP 403 (check downloader version, video availability and network restrictions)';
-    } else if (/challenge|javascript runtime/i.test(stderr)) {
-      reason = ': YouTube challenge failed (check Node and yt-dlp-ejs)';
-    }
-    return new Error(`yt-dlp exited with code ${code}${reason}`);
+    const reasons: string[] = [];
+    if (/HTTP (?:Error )?403/i.test(stderr)) reasons.push('YouTube media HTTP 403');
+    const rateLimited = /HTTP (?:Error )?429|too many requests/i.test(stderr);
+    if (rateLimited) reasons.push('HTTP 429 rate limited');
+    if (/PO[ +_-]?Token|proof of origin/i.test(stderr)) reasons.push('PO token warning');
+    if (/challenge|javascript runtime|signature solving/i.test(stderr)) reasons.push('YouTube challenge failed (check Node and yt-dlp-ejs)');
+    if (/private video|video unavailable|sign in|confirm your age/i.test(stderr)) reasons.push('video unavailable or sign-in required');
+    if (/postprocessing:|ERROR: ffmpeg/i.test(stderr)) reasons.push('FFmpeg processing failed');
+    const transient = /timed? out|timeout|connection reset|temporary failure|HTTP (?:Error )?5\d\d/i.test(stderr) || downloadProcess.killed;
+    const retryable = reasons.length === 0 && !!transient;
+    if (retryable) reasons.push('timeout or temporary network failure');
+    return Object.assign(new Error(['yt-dlp exited with code ' + code, ...reasons].join(': ')), {
+      retryable, rateLimited,
+    });
   };
 
   if(!path) {
