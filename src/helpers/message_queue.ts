@@ -51,7 +51,7 @@ export async function enqueue(queueKey: string, messages: unknown[], inFront = f
 }
 
 
-export async function dequeue(queueKey: string, count: number, timeout?: number): Promise<DequeueResponse[]> {
+export async function dequeue(queueKey: string, count: number, timeout?: number, signal?: AbortSignal): Promise<DequeueResponse[]> {
   const responses: DequeueResponse [] = [];
   
   if(count < 0) {
@@ -62,18 +62,36 @@ export async function dequeue(queueKey: string, count: number, timeout?: number)
     }
   }
 
-  while(count > 0) {
+  while(count > 0 && !signal?.aborted) {
     let uuid: string | null = null;
     try {
       if(timeout === undefined || timeout < 0) {
         uuid = await redisClient?.rpop(queueKey) as string | null;
       } else {
-        const tempClient = await redisClient?.duplicate(); 
-        const res = await tempClient?.brpop(queueKey, timeout);
-        tempClient?.disconnect();
-        if(res) uuid = res[1];
+        // BRPOP needs its own connection. Cancelling just the JS promise would
+        // leave a Redis consumer behind that could steal a future song.
+        const tempClient = redisClient?.duplicate();
+        if(!tempClient) break;
+        const disconnect = () => tempClient.disconnect();
+        signal?.addEventListener('abort', disconnect, { once: true });
+        try {
+          if(signal) {
+            // An interrupted BRPOP can remove a song before its reply reaches us.
+            // Wait without changing the list, then claim on the shared connection.
+            // Once RPOP starts, always finish reading and deleting that entry.
+            const ready = await tempClient.blmove(queueKey, queueKey, 'RIGHT', 'RIGHT', timeout);
+            if(ready && !signal.aborted) uuid = await redisClient!.rpop(queueKey);
+          } else {
+            const res = await tempClient.brpop(queueKey, timeout);
+            if(res) uuid = res[1];
+          }
+        } finally {
+          signal?.removeEventListener('abort', disconnect);
+          if(!signal?.aborted) disconnect();
+        }
       }
     } catch(err) {
+      if(signal?.aborted) break;
       responses.push({ error: `${err}` });
       count--;
       continue;

@@ -27,9 +27,9 @@ export async function addSong(channelId: Snowflake, songs: PlaylistEntry[], inFr
 }
 
 
-export async function getSong(channelId: Snowflake, timeout = 30): Promise<PlaylistEntry | void> {
+export async function getSong(channelId: Snowflake, timeout = 30, signal?: AbortSignal): Promise<PlaylistEntry | void> {
   const queueKey = `discord:channel:${channelId}:queue`;
-  const response = await queue.dequeue(queueKey, 1, timeout);
+  const response = await queue.dequeue(queueKey, 1, timeout, signal);
   if(response.length === 0) return;
 
   if(response[0].error) {

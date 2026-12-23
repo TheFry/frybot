@@ -1,6 +1,10 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { List } from '../../../src/helpers/list';
-import { setTimeout } from 'timers/promises';
+// List imports Node's timers directly. Route its timeout through Jest's clock.
+jest.mock('timers', () => ({
+  ...jest.requireActual<typeof import('timers')>('timers'),
+  setTimeout: (fn: () => void, ms: number) => global.setTimeout(fn, ms),
+}));
 
 
 function loadList(num: number, list: List<number>, func: 'lpush' | 'rpush' = 'lpush') {
@@ -78,30 +82,26 @@ describe('List Tests', () => {
   });
 
   it.each(asyncCases)('brpop: delay - $delay | timeout - $timeout', async ({ delay, timeout, expected }) => {
-    const ac = new AbortController();
-    let start = 0, end = 0;
-    const actual = await new Promise((resolve) => {
-      list.brpop(timeout)
-        .then(val => {
-          end = Date.now();
-          ac.abort();
-          resolve(val);
-        });
-      start = Date.now();
-      setTimeout(delay * 1000, [null], { signal: ac.signal })
-        .then(() => list.rpush(expected))
-        .catch(err => { if(err.code !== 'ABORT_ERR') throw err; });
-    });
-
-    const elapsed = Math.floor((end - start) / 1000);
-    if(!timeout || timeout > delay) {
-      expect(actual).toBe(expected);
-      expect(elapsed).toBe(delay);
-    } else {
-      expect(actual).toBe(null);
-      expect(elapsed).toBe(timeout);
+    jest.useFakeTimers();
+    try {
+      const settled = jest.fn();
+      const result = list.brpop(timeout).then(value => {
+        settled(value);
+        return value;
+      });
+      setTimeout(() => list.rpush(expected), delay * 1000);
+      const deadline = Math.min(delay, timeout ?? delay) * 1000;
+      if(deadline > 0) {
+        await jest.advanceTimersByTimeAsync(deadline - 1);
+        expect(settled).not.toHaveBeenCalled();
+      }
+      await jest.advanceTimersByTimeAsync(deadline > 0 ? 1 : 0);
+      expect(settled).toHaveBeenCalledTimes(1);
+      expect(await result).toBe(timeout && timeout < delay ? null : expected);
+    } finally {
+      jest.useRealTimers();
     }
-  }, 10000);
+  });
 
   it('cancels brpop with a timer by calling list.abortBlocks', async () => {
     let start = 0, end = 0;

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { Readable } from 'stream';
 import { ChatInputCommandInteraction } from 'discord.js';
 import { Redis } from 'ioredis';
 import { newClient, redisClient } from '../../src/helpers/redis';
@@ -12,12 +13,23 @@ const TEST_GUILD_ID = 'e2e-test-guild-play';
 const QUEUE_KEY = `discord:channel:${TEST_CHANNEL_ID}:queue`;
 const GUILD_KEY = `discord:channel:${TEST_CHANNEL_ID}:guild-id`;
 
-// Mock only YouTube (no real API calls) but use real Redis
+// Exercise the real command, Redis queue, playlist and voice worker. Replace
+// external YouTube/Discord boundaries, including main's top-level login.
+jest.mock('../../src/voice_bot/main', () => ({ client: {} }));
+jest.mock('@discordjs/voice', () => ({
+  AudioPlayerStatus: { Idle: 'idle' },
+  createAudioResource: jest.fn((stream: Readable) => ({ stream })),
+}));
+const mockDownload = jest.fn();
 jest.mock('../../src/helpers/youtube', () => ({
+  // Playback uses the dedicated source-audio helper once #27 is applied.
+  download: mockDownload,
+  downloadPlayback: mockDownload,
   search: jest.fn().mockResolvedValue(mockYTSearchResults as never),
 }));
 
  
+const { VoiceBot } = require('../../src/voice_bot/VoiceBot') as typeof import('../../src/voice_bot/VoiceBot');
 const { execute } = require('../../src/cmd_processor/commands/play') as {
   execute: (interaction: ChatInputCommandInteraction) => Promise<void>;
 };
@@ -43,7 +55,7 @@ describe('E2E: Play flow', () => {
     client.disconnect();
   });
 
-  it('full play flow: search -> select -> song appears in Redis queue', async () => {
+  it('full play flow: search -> select -> Redis -> download -> player', async () => {
     // Set up mock interaction with button click
     const mockMsg = createMockMessage();
     const btnInteraction = createMockButtonInteraction('abc123', 'Test Song 1');
@@ -67,14 +79,24 @@ describe('E2E: Play flow', () => {
     const queueLen = await redisClient?.llen(QUEUE_KEY);
     expect(queueLen).toBe(1);
 
-    // Dequeue and verify the entry
-    const dequeued = await dequeue(QUEUE_KEY, 1);
-    expect(dequeued).toHaveLength(1);
-    expect(dequeued[0].error).toBeUndefined();
-
-    const entry = dequeued[0].message as { youtubeVideoId: string; youtubeVideoTitle: string };
-    expect(entry.youtubeVideoId).toBe('abc123');
-    expect(entry.youtubeVideoTitle).toBe('Test Song 1');
+    const stream = Readable.from(['synthetic audio']);
+    mockDownload.mockResolvedValueOnce(stream as never);
+    const play = jest.fn();
+    const bot = new VoiceBot({
+      guildId: TEST_GUILD_ID,
+      channelId: TEST_CHANNEL_ID,
+      channelName: 'test',
+      idleTimeout: 1,
+      audioResources: { player: { state: { status: 'idle' }, play } as never },
+    });
+    await bot.playNext();
+    expect(await client.llen(QUEUE_KEY)).toBe(0);
+    expect(mockDownload).toHaveBeenCalledTimes(1);
+    expect(mockDownload).toHaveBeenCalledWith('abc123', TEST_GUILD_ID, expect.any(AbortSignal));
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalledWith({ stream });
+    expect(bot.nowPlaying).toMatchObject({ youtubeVideoId: 'abc123', youtubeVideoTitle: 'Test Song 1' });
+    stream.destroy();
   });
 
   it('play with next=true enqueues song at front of queue', async () => {
