@@ -148,6 +148,18 @@ describe('clip function', () => {
 });
 
 describe('validateClipJob', () => {
+  it.each([61, -1, Infinity, NaN])('rejects duration %s even for externally queued jobs', duration => {
+    expect(validateClipJob({ ...testJob, duration })).toBe(false);
+  });
+
+  it.each(['abc', '00:60:01', '1:30', 5])('rejects invalid or non-canonical worker start time %s', startTime => {
+    expect(validateClipJob({ ...testJob, startTime })).toBe(false);
+  });
+
+  it('accepts a 60-second clip', () => {
+    expect(validateClipJob({ ...testJob, duration: 60 })).toBe(true);
+  });
+
   it('returns true for valid clip job', () => {
     expect(validateClipJob(testJob)).toBe(true);
   });

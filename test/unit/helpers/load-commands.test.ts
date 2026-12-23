@@ -79,6 +79,15 @@ describe('load-commands', () => {
     expect(mockRestPut).not.toHaveBeenCalled();
   });
 
+  it.each(['0', 'false', 'no'])('does not delete or deploy commands when flags are %s', async value => {
+    process.env['DELETE'] = process.env['DEPLOY'] = value;
+    await jest.isolateModulesAsync(async () => {
+      const { default: loadFn } = require('../../../src/helpers/load-commands');
+      await loadFn(mockClient, 'token', 'clientId', '../cmd_processor/commands', 'guildId');
+    });
+    expect(mockRestPut).not.toHaveBeenCalled();
+  });
+
   it('calls DELETE routes when DELETE env var is set at module load', async () => {
     process.env['DELETE'] = '1';
     let loadFn: typeof load;
@@ -89,11 +98,14 @@ describe('load-commands', () => {
     });
     await loadFn!(mockClient, 'token', 'clientId', '../cmd_processor/commands', 'guildId');
     expect(mockRestPut).toHaveBeenCalledTimes(2);
+    expect(mockRestPut).toHaveBeenCalledWith('/guild-commands', { body: [] });
+    expect(mockRestPut).toHaveBeenCalledWith('/global-commands', { body: [] });
     delete process.env['DELETE'];
   });
 
-  it('deploys guild commands when DEPLOY env var is set at module load', async () => {
+  it('deploys guild commands when DEPLOY=1 and GLOBAL=0', async () => {
     process.env['DEPLOY'] = '1';
+    process.env['GLOBAL'] = '0';
     let loadFn: typeof load;
     jest.isolateModules(() => {
        
@@ -102,6 +114,7 @@ describe('load-commands', () => {
     });
     await loadFn!(mockClient, 'token', 'clientId', '../cmd_processor/commands', 'guildId');
     expect(mockRestPut).toHaveBeenCalledTimes(1);
+    expect(mockRestPut).toHaveBeenCalledWith('/guild-commands', expect.anything());
     delete process.env['DEPLOY'];
   });
 

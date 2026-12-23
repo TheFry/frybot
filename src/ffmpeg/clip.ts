@@ -1,6 +1,6 @@
 import ffmpeg from 'fluent-ffmpeg';
 import { randomBytes } from 'crypto';
-import { INTERACTION_QUEUE_KEY, ClipJob, MEDIA_DIR } from '../helpers/common';
+import { INTERACTION_QUEUE_KEY, ClipJob, MEDIA_DIR, MAX_CLIP_SECONDS, timeConverter } from '../helpers/common';
 import { enqueue } from '../helpers/message_queue';
 import * as yt from '../helpers/youtube';
 import type { DiscordResponse } from '../helpers/interactions';
@@ -67,5 +67,7 @@ export async function clip(job: ClipJob) {
 
 export function validateClipJob(message: unknown): message is ClipJob {
   const job = message as ClipJob;
-  return !!(job && Number.isFinite(job.duration) && job.duration > 0 && job.interactionId && job.startTime && job.video?.id);
+  return !!(job && Number.isFinite(job.duration) && job.duration > 0 && job.duration <= MAX_CLIP_SECONDS
+    && job.interactionId && typeof job.startTime === 'string' && timeConverter(job.startTime)?.str === job.startTime
+    && job.video?.id);
 }

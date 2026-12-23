@@ -31,7 +31,21 @@ The interaction processor handles all user interaction. It waits for ChatInputCo
 - `/unpause` - Sends a signal to redis which unpauses the voicebot.
 - `/skip` - Sends a signal to redis which triggers the voicebot to skip to the next song.
 - `/replay` - Sends a signal to redis which triggers the voicebot to either replay the current song when it is complete or replay the last played song if nothing is playing.
-- `/clip` - Clip a youtube video and return the audio. Useful for creating soundboard entries.
+- `/clip` - Select a YouTube video, then enter a start time (SS, MM:SS or HH:MM:SS) and a positive duration of at most 60 seconds. The bot returns an MP3 of that selection.
+
+Only the requester can use the search buttons or submit the associated forms.
+For playback, stay in the original voice channel until the songs are queued.
+Direct links for `/clip` and `/play-many` must be YouTube watch or youtu.be links
+with an 11-character video ID.
+
+#### Command processor configuration
+
+Set `DC_TOKEN`, `DC_CLIENT`, `YT_TOKEN` and `G_ID` before starting the processor.
+Registration switches are opt-in: `DEPLOY=1` registers guild commands,
+`GLOBAL=1` targets global registration instead, and **`DELETE=1` clears both
+guild and global commands** before any deployment. Other values leave each
+switch off. `LOG_LEVEL=0` silences logging; levels 1–3 enable errors, warnings
+and debug messages respectively.
 
 ### Voice Bots
 

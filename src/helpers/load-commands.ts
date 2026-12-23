@@ -8,9 +8,9 @@ import { hasProperties } from './common';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 class DiscordClient extends Client { commands: any; }
 
-const DEPLOY = !!process.env['DEPLOY'];
-const DELETE = !!process.env['DELETE'];
-const GLOBAL = !!process.env['GLOBAL'];
+const DEPLOY = process.env['DEPLOY'] === '1';
+const DELETE = process.env['DELETE'] === '1';
+const GLOBAL = process.env['GLOBAL'] === '1';
 
 
 // Load commands in src/commands
@@ -31,9 +31,9 @@ export default async function load(client: DiscordClient, token: string, clientI
   
   if(!guildID) return;
   if(DELETE) {
-    await rest.put(Routes.applicationGuildCommands(clientID, guildID), { body: {} });
+    await rest.put(Routes.applicationGuildCommands(clientID, guildID), { body: [] });
     logConsole({ msg: `Deleted commands from guild ${guildID}` });
-    await rest.put(Routes.applicationCommands(clientID), { body: {} });
+    await rest.put(Routes.applicationCommands(clientID), { body: [] });
     logConsole({ msg: 'Deleted commands globally' });
   }
 
