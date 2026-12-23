@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { describe, expect, it, jest, beforeEach, afterEach } from '@jest/globals';
 import { addInteraction, deliverResponse, interactions } from '../../../src/helpers/interactions';
 import { BaseInteraction } from 'discord.js';
@@ -66,4 +69,29 @@ describe('clip responses', () => {
       delete interactions['789'];
     }
   });
+});
+
+it('retains an attachment after failed delivery and removes it only after success', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clip-test-'));
+  const path = join(dir, 'audio.mp3');
+  const editReply = jest.fn<(payload: unknown) => Promise<void>>().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+  interactions['42'] = { isChatInputCommand: () => true, editReply } as unknown as BaseInteraction;
+  try {
+    writeFileSync(path, 'fixture');
+    const response = { content: 'Ready', interactionId: '42', files: [path] };
+    await expect(deliverResponse(response)).rejects.toThrow('offline');
+    expect(existsSync(path)).toBe(true);
+    await deliverResponse(response);
+    expect(editReply).toHaveBeenLastCalledWith({ content: 'Ready', files: [path] });
+    expect(existsSync(path)).toBe(false);
+  } finally {
+    delete interactions['42'];
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('rejects malformed attachments and ignores expired interactions', async () => {
+  await expect(deliverResponse({ interactionId: 'expired', content: 'Ready', files: [42 as never] }))
+    .rejects.toThrow('Invalid interaction response');
+  await expect(deliverResponse({ interactionId: 'expired', content: 'Too late' })).resolves.toBeUndefined();
 });
