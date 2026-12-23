@@ -1,3 +1,7 @@
+import { basename, join } from 'path';
+import { setTimeout as delay } from 'timers/promises';
+import { MEDIA_DIR } from './common';
+import { logConsole, LogType } from './logger';
 import { rmSync } from 'fs';
 import { BaseInteraction, Snowflake } from 'discord.js';
 
@@ -22,15 +26,37 @@ export async function addInteraction(interaction: BaseInteraction) {
   setTimeout((interactionId: Snowflake) => { delete interactions[interactionId]; }, timeout, interaction.id);
 }
 
+function isClipFile(file: unknown): file is string {
+  return typeof file === 'string' && /^[\w-]{11}\.mp3$/.test(basename(file))
+    && file === join(MEDIA_DIR, basename(file));
+}
+
 export async function deliverResponse({ content, files = [], interactionId }: DiscordResponse) {
-  if (!interactionId || !content || !Array.isArray(files) || !files.every(file => typeof file === 'string')) {
+  if (!interactionId || !content || !Array.isArray(files) || !files.every(isClipFile)) {
     throw new Error('Invalid interaction response');
   }
-  const interaction = interactions[interactionId];
-  if (!interaction || !(interaction.isChatInputCommand() || interaction.isModalSubmit())) return;
 
-  await interaction.editReply({ content, files });
-  for (const file of files) {
-    rmSync(file, { force: true });
+  // The response has already been removed from Redis. Keep attachments until
+  // delivery succeeds, the interaction expires or the final attempt fails.
+  try {
+    for(let attempt = 0; ; attempt++) {
+      const interaction = interactions[interactionId];
+      if (!interaction || !(interaction.isChatInputCommand() || interaction.isModalSubmit())) return;
+      try {
+        await interaction.editReply({ content, files });
+        return;
+      } catch(err) {
+        if(attempt >= 2) throw err;
+        await delay(250 * 2 ** attempt);
+      }
+    }
+  } finally {
+    for(const file of files) {
+      try {
+        rmSync(file, { force: true });
+      } catch {
+        logConsole({ msg: 'Could not remove clip attachment', type: LogType.Error });
+      }
+    }
   }
 }

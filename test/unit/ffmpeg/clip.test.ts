@@ -2,7 +2,7 @@ import { describe, expect, it, jest, beforeEach } from '@jest/globals';
 import { Readable } from 'stream';
 import { ClipJob } from '../../../src/helpers/common';
 
-const mockEnqueue = jest.fn().mockResolvedValue([{}] as never);
+const mockEnqueue = jest.fn().mockResolvedValue([{ status: { jsonSet: 'OK', listPush: 1 } }] as never);
 const mockRmSync = jest.fn();
 const mockDownload = jest.fn();
 
@@ -29,6 +29,7 @@ jest.mock('../../../src/helpers/youtube', () => ({
 }));
 jest.mock('fs', () => ({
   rmSync: mockRmSync,
+  mkdtempSync: () => '/tmp/fixture',
   readFileSync: jest.fn(), // needed by redis module if transitively loaded
 }));
 jest.mock('../../../src/helpers/redis', () => ({
@@ -61,7 +62,8 @@ describe('clip function', () => {
   });
 
   it('downloads video and sets up ffmpeg pipeline', async () => {
-    await clip(testJob);
+    const pending = clip(testJob);
+    await new Promise(resolve => setImmediate(resolve));
 
     expect(mockDownload).toHaveBeenCalledWith('abc123', expect.any(String));
     expect(mockFfmpeg).toHaveBeenCalled();
@@ -69,13 +71,18 @@ describe('clip function', () => {
     expect(mockFfmpegChain.setDuration).toHaveBeenCalledWith(10);
     expect(mockFfmpegChain.output).toHaveBeenCalled();
     expect(mockFfmpegChain.run).toHaveBeenCalled();
+    expect(mockEnqueue).not.toHaveBeenCalled();
+    ffmpegHandlers.end();
+    await pending;
   });
 
   it('enqueues success response and cleans up raw file on end', async () => {
-    await clip(testJob);
+    const pending = clip(testJob);
+    await new Promise(resolve => setImmediate(resolve));
 
     expect(ffmpegHandlers['end']).toBeDefined();
-    await ffmpegHandlers['end']();
+    ffmpegHandlers.end();
+    await pending;
 
     expect(mockEnqueue).toHaveBeenCalledWith(
       'frybot:interaction-queue',
@@ -89,10 +96,12 @@ describe('clip function', () => {
   });
 
   it('enqueues error response and cleans up files on error', async () => {
-    await clip(testJob);
+    const pending = clip(testJob);
+    await new Promise(resolve => setImmediate(resolve));
 
     expect(ffmpegHandlers['error']).toBeDefined();
-    await ffmpegHandlers['error'](new Error('ffmpeg failed'));
+    ffmpegHandlers.error(new Error('ffmpeg failed'));
+    await expect(pending).rejects.toThrow('ffmpeg failed');
 
     expect(mockEnqueue).toHaveBeenCalledWith(
       'frybot:interaction-queue',
@@ -106,13 +115,26 @@ describe('clip function', () => {
   });
 
   it('handles cleanup failure on error without throwing', async () => {
-    mockRmSync.mockImplementation(() => { throw new Error('file not found'); });
+    mockRmSync.mockImplementationOnce(() => { throw new Error('file not found'); });
 
-    await clip(testJob);
-    await ffmpegHandlers['error'](new Error('ffmpeg failed'));
+    const pending = clip(testJob);
+    await new Promise(resolve => setImmediate(resolve));
+    ffmpegHandlers.error(new Error('ffmpeg failed'));
+    await expect(pending).rejects.toThrow('ffmpeg failed');
 
-    // Should not throw - the catch block swallows cleanup errors
+    expect(mockRmSync).toHaveBeenCalledTimes(2);
     expect(mockEnqueue).toHaveBeenCalled();
+  });
+
+  it('waits for FFmpeg and removes the output if Redis rejects delivery', async () => {
+    mockEnqueue.mockResolvedValueOnce([{ error: 'offline' }] as never);
+    const pending = clip(testJob);
+    const result = await Promise.race([pending.then(() => 'early'), new Promise(resolve => setImmediate(() => resolve('waiting')))]);
+    expect(result).toBe('waiting');
+    ffmpegHandlers.end();
+    await expect(pending).rejects.toThrow('Could not queue clip response');
+    expect(mockRmSync).toHaveBeenCalledWith(mockFfmpegChain.output.mock.calls[0][0], expect.objectContaining({force:true}));
+    expect(mockRmSync).toHaveBeenCalledWith('/tmp/fixture', { recursive: true, force: true });
   });
 
   it('propagates download failure', async () => {

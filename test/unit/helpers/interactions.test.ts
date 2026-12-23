@@ -1,3 +1,4 @@
+import * as common from '../../../src/helpers/common';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -71,23 +72,52 @@ describe('clip responses', () => {
   });
 });
 
-it('retains an attachment after failed delivery and removes it only after success', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'clip-test-'));
-  const path = join(dir, 'audio.mp3');
-  const editReply = jest.fn<(payload: unknown) => Promise<void>>().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
-  interactions['42'] = { isChatInputCommand: () => true, editReply } as unknown as BaseInteraction;
-  try {
+describe('clip attachment lifecycle', () => {
+  let dir: string;
+  let path: string;
+  const editReply = jest.fn<(payload: unknown) => Promise<void>>();
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'clip-test-'));
+    jest.replaceProperty(common, 'MEDIA_DIR', dir as typeof common.MEDIA_DIR);
+    path = join(dir, 'audio_12345.mp3');
     writeFileSync(path, 'fixture');
-    const response = { content: 'Ready', interactionId: '42', files: [path] };
-    await expect(deliverResponse(response)).rejects.toThrow('offline');
-    expect(existsSync(path)).toBe(true);
-    await deliverResponse(response);
+    editReply.mockReset();
+    interactions['42'] = { isChatInputCommand: () => true, editReply } as unknown as BaseInteraction;
+  });
+  afterEach(() => {
+    delete interactions['42'];
+    jest.restoreAllMocks();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('keeps the file through a failed attempt and removes it after success', async () => {
+    editReply.mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(async () => {
+      expect(existsSync(path)).toBe(true);
+    });
+    await deliverResponse({ content: 'Ready', interactionId: '42', files: [path] });
+    expect(editReply).toHaveBeenCalledTimes(2);
     expect(editReply).toHaveBeenLastCalledWith({ content: 'Ready', files: [path] });
     expect(existsSync(path)).toBe(false);
-  } finally {
-    delete interactions['42'];
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
+
+  it('bounds retries and removes a permanently undeliverable file', async () => {
+    editReply.mockRejectedValue(new Error('offline'));
+    await expect(deliverResponse({ content: 'Ready', interactionId: '42', files: [path] })).rejects.toThrow('offline');
+    expect(editReply).toHaveBeenCalledTimes(3);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it('cleans up expired responses without sending them', async () => {
+    await deliverResponse({ content: 'Ready', interactionId: 'expired', files: [path] });
+    expect(editReply).not.toHaveBeenCalled();
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it('refuses attachments outside the worker directory', async () => {
+    await expect(deliverResponse({ content: 'Ready', interactionId: '42', files: ['/other/audio_12345.mp3'] }))
+      .rejects.toThrow('Invalid interaction response');
+    expect(editReply).not.toHaveBeenCalled();
+  });
 });
 
 it('rejects malformed attachments and ignores expired interactions', async () => {

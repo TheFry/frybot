@@ -81,12 +81,15 @@ async function getModalData(interaction: ButtonInteraction, videoData: yt.YTSear
     return null;
   }
   
-  await submission.update('Trimming Video...');
   const startTime = timeConverter(submission.fields.getTextInputValue(startTimeId));
   const duration = Number(submission.fields.getTextInputValue(durationId));
   const link = submission.fields.getTextInputValue(urlId);
   
-  if(isNaN(duration) || duration <= 0) return null;
+  if(!Number.isFinite(duration) || duration <= 0) {
+    await submission.update('Enter a positive clip duration in seconds.');
+    return null;
+  }
+  await submission.update('Trimming Video...');
   return { link, startTime, duration, interaction: submission };
 }
 
@@ -154,7 +157,7 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
   try {
     const url = new URL(q);
     if(!url.searchParams.has('v')) {
-      await interaction.editReply(`${q} is not a valid youtube video link`);
+      await interaction.reply(`${q} is not a valid youtube video link`);
       return;
     }
     selection = {

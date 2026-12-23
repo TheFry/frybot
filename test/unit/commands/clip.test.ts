@@ -88,15 +88,9 @@ describe('clip command', () => {
         queryString: 'https://www.youtube.com/playlist?list=xyz',
       });
 
-      // The URL is valid but has no 'v' param, so editReply shows an error
-      // Note: interaction.reply is not called before editReply in this path
-      // because reply is called first showing the URL
-      const mockMsg = createMockMessage();
-      (interaction.reply as ReturnType<typeof jest.fn>).mockResolvedValue(mockMsg as never);
-
       await execute(interaction);
 
-      expect(interaction.editReply).toHaveBeenCalledWith(
+      expect(interaction.reply).toHaveBeenCalledWith(
         expect.stringContaining('is not a valid youtube video link')
       );
       expect(mockEnqueue).not.toHaveBeenCalled();
@@ -165,6 +159,7 @@ describe('clip command', () => {
 
       await execute(interaction);
 
+      expect(modalSubmission.update).toHaveBeenCalledWith('Enter a positive clip duration in seconds.');
       expect(mockEnqueue).not.toHaveBeenCalled();
     });
 
@@ -187,6 +182,7 @@ describe('clip command', () => {
 
       await execute(interaction);
 
+      expect(modalSubmission.update).toHaveBeenCalledWith('Enter a positive clip duration in seconds.');
       expect(mockEnqueue).not.toHaveBeenCalled();
     });
 
