@@ -109,7 +109,7 @@ interface PlaylistItemResource {
 interface SearchListResponse {
   kind: 'youtube#searchListResponse';
   etag: string;
-  nextPageToken: string;
+  nextPageToken?: string;
   prevPageToken: string;
   regionCode: string;
   pageInfo: PageInfo
@@ -158,33 +158,30 @@ async function request(url: string, params: unknown): Promise<SearchListResponse
 
 export async function search(query: string, count: number, type: 'video' | 'playlist', key: string): Promise<YTSearchResult[]> {
   const results: YTSearchResult[] = [];
-  count = count > MAX_RESULTS ? MAX_RESULTS : count;
-  const maxResults = count <= MAX_PER_PAGE ? count : MAX_PER_PAGE;
-  const numPages = Math.ceil(count / MAX_PER_PAGE);
+  const seenIds = new Set<string>();
+  const seenTokens = new Set<string>();
+  const limit = Math.min(count, MAX_RESULTS);
+  const maxResults = Math.min(limit, MAX_PER_PAGE);
+  let pageToken: string | undefined;
 
-  for(let i = 0; i < numPages; i++) {
-    let data = await(request(SEARCH_ENDPOINT, {
-      q: query,
-      key: key,
-      type: type,
-      part: 'snippet',
-      maxResults: maxResults,
-    }));
-
-    if(data) data = data as SearchListResponse;
-    else return [];
+  // Bound quota use even if the API keeps emitting tokens for sparse pages.
+  for(let page = 0; page < Math.ceil(limit / MAX_PER_PAGE); page++) {
+    const data = await request(SEARCH_ENDPOINT, {
+      q: query, key, type, part: 'snippet', maxResults, pageToken,
+    }) as SearchListResponse | undefined;
+    if(!data) return [];
 
     for(const item of data.items) {
-      results.push({
-        name: item.snippet.title,
-        id: item.id.kind === 'youtube#video' ? item.id.videoId as string : item.id.playlistId as string,
-        type: item.id.kind === 'youtube#video' ? 'video' : 'playlist'
-      });
-      
-      if(results.length >= count) {
-        return results;
-      }
+      const id = type === 'video' ? item.id.videoId : item.id.playlistId;
+      if(!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      results.push({ name: item.snippet.title, id, type });
+      if(results.length >= limit) return results;
     }
+
+    pageToken = data.nextPageToken;
+    if(!pageToken || seenTokens.has(pageToken)) break;
+    seenTokens.add(pageToken);
   }
   return results;
 }
