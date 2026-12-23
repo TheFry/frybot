@@ -1,7 +1,7 @@
 import { describe, expect, it, jest, beforeEach } from '@jest/globals';
 import { PassThrough } from 'stream';
 import { buffer } from 'stream/consumers';
-import { EventEmitter } from 'events';
+import { EventEmitter, getEventListeners } from 'events';
 
 const mockAxiosGet = jest.fn();
 const mockSpawn = jest.fn();
@@ -182,6 +182,59 @@ describe('youtube unit', () => {
       // Second call should pass the pageToken
       expect(mockAxiosGet).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it('does not launch a pre-cancelled download', async () => {
+    const signal = AbortSignal.abort();
+    await expect(yt.download('v1', 'test', signal)).rejects.toBe(signal.reason);
+    expect(mockSpawn).not.toHaveBeenCalled();
+  });
+
+  it('terminates the isolated downloader group and waits for close before releasing the file', async () => {
+    const ac = new AbortController();
+    const proc = makeProcess({ pid: 12345, kill: jest.fn() });
+    mockSpawn.mockReturnValueOnce(proc);
+    const kill = jest.spyOn(process, 'kill').mockReturnValue(true);
+    try {
+      const result = yt.download('v1', 'test', ac.signal);
+      let settled = false;
+      const check = result.catch(err => { settled = true; return err; });
+      ac.abort();
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      if(process.platform !== 'win32') {
+        expect(mockSpawn).toHaveBeenCalledWith('yt-dlp', expect.anything(), expect.objectContaining({ detached: true }));
+        expect(kill).toHaveBeenCalledWith(-12345, 'SIGKILL');
+      }
+      proc.emit('close', null);
+      expect(await check).toBe(ac.signal.reason);
+      expect(mockOpen).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it('removes the cancellation listener after normal completion', async () => {
+    const ac = new AbortController();
+    const proc = makeProcess();
+    mockSpawn.mockReturnValueOnce(proc);
+    const result = buffer(await yt.download('v1', undefined, ac.signal));
+    proc.stdout.end();
+    proc.emit('close', 0);
+    await result;
+    expect(getEventListeners(ac.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('cancels streaming downloads without reporting success', async () => {
+    const ac = new AbortController();
+    const kill = jest.fn();
+    const proc = makeProcess({ kill });
+    mockSpawn.mockReturnValueOnce(proc);
+    const result = buffer(await yt.download('v1', undefined, ac.signal));
+    ac.abort();
+    expect(kill).toHaveBeenCalledWith('SIGKILL');
+    proc.emit('close', null);
+    await expect(result).rejects.toBe(ac.signal.reason);
   });
 
   describe('download (streaming, no path)', () => {

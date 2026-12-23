@@ -206,7 +206,7 @@ describe('VoiceBot', () => {
 
       await bot.playNext();
 
-      expect(mockDownload).toHaveBeenCalledWith('abc123', 'guild-1');
+      expect(mockDownload).toHaveBeenCalledWith('abc123', 'guild-1', expect.any(AbortSignal));
       expect(mockPlayerPlay).toHaveBeenCalled();
       expect(bot.nowPlaying).toEqual(testEntry);
     });
@@ -248,6 +248,43 @@ describe('VoiceBot', () => {
       expect(mockDownload.mock.calls.map(([id]) => id)).toEqual(['abc123', 'next']);
       expect(mockDelay.mock.calls.map(([ms]) => ms)).toEqual(status === 429 ? [60000] : []);
       expect(bot.nowPlaying).toBe(next);
+    });
+
+    it('holds the queue cooldown across a skip after HTTP 429', async () => {
+      const bot = createBot();
+      const gate = Promise.withResolvers<void>();
+      mockDelay.mockImplementationOnce((_ms, _value, opts) => {
+        (opts as { signal: AbortSignal }).signal.addEventListener('abort', () => gate.reject(new Error('aborted')));
+        return gate.promise;
+      });
+      mockGetSong.mockResolvedValueOnce(testEntry as never)
+        .mockResolvedValueOnce({ ...testEntry, youtubeVideoId: 'B' } as never);
+      mockDownload.mockRejectedValueOnce(Object.assign(new Error('429'), { rateLimited: true }) as never)
+        .mockResolvedValueOnce(Readable.from(['B']) as never);
+      const first = bot.playNext();
+      await new Promise(resolve => setImmediate(resolve));
+      const skipped = bot.playNext(true);
+      await new Promise(resolve => setImmediate(resolve));
+      const callsDuringCooldown = mockDownload.mock.calls.length;
+      gate.resolve();
+      await Promise.all([first, skipped]);
+      expect(callsDuringCooldown).toBe(1);
+      expect(mockDownload.mock.calls.map(([id]) => id)).toEqual(['abc123', 'B']);
+    });
+
+    it('interrupts a queue cooldown on stop', async () => {
+      const bot = createBot();
+      mockGetSong.mockResolvedValueOnce(testEntry as never);
+      mockDownload.mockRejectedValueOnce(Object.assign(new Error('429'), { rateLimited: true }) as never);
+      mockDelay.mockImplementationOnce((_ms, _value, opts) => new Promise((_, reject) => {
+        (opts as {signal: AbortSignal}).signal.addEventListener('abort', () => reject(new Error('aborted')));
+      }));
+      const playing = bot.playNext();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(mockDelay.mock.calls[0][0]).toBe(60000);
+      await Promise.all([bot.stop(), playing]);
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+      expect(mockPlayerPlay).not.toHaveBeenCalled();
     });
 
     it('cancels backoff on stop without downloading another song', async () => {
@@ -614,6 +651,7 @@ describe('VoiceBot', () => {
       await new Promise(done => setImmediate(done));
       expect(mockDownload).toHaveBeenCalled();
       const stopped = bot.stop();
+      expect(mockDownload.mock.calls[0][2]).toMatchObject({ aborted: true });
       expect(mockSrem).not.toHaveBeenCalled();
       expect(mockDequeue).toHaveBeenCalledWith(bot.redis_queueKey, -1);
       // A new song arrives while this worker is still reserved.
@@ -655,7 +693,7 @@ describe('VoiceBot', () => {
       mockDownload.mockReturnValueOnce(promise).mockImplementation(async id => Readable.from([id]));
       const initial = bot.playNext();
       await new Promise(done => setImmediate(done));
-      expect(mockDownload).toHaveBeenCalledWith('A', 'guild-1');
+      expect(mockDownload).toHaveBeenCalledWith('A', 'guild-1', expect.any(AbortSignal));
       const skipOne = bot.playNext(true);
       const skipTwo = bot.playNext(true);
       resolve(Readable.from(['A']));

@@ -75,8 +75,16 @@ export async function dequeue(queueKey: string, count: number, timeout?: number,
         const disconnect = () => tempClient.disconnect();
         signal?.addEventListener('abort', disconnect, { once: true });
         try {
-          const res = await tempClient.brpop(queueKey, timeout);
-          if(res) uuid = res[1];
+          if(signal) {
+            // An interrupted BRPOP can remove a song before its reply reaches us.
+            // Wait without changing the list, then claim on the shared connection.
+            // Once RPOP starts, always finish reading and deleting that entry.
+            const ready = await tempClient.blmove(queueKey, queueKey, 'RIGHT', 'RIGHT', timeout);
+            if(ready && !signal.aborted) uuid = await redisClient!.rpop(queueKey);
+          } else {
+            const res = await tempClient.brpop(queueKey, timeout);
+            if(res) uuid = res[1];
+          }
         } finally {
           signal?.removeEventListener('abort', disconnect);
           if(!signal?.aborted) disconnect();

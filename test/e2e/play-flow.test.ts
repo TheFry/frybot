@@ -92,7 +92,7 @@ describe('E2E: Play flow', () => {
     await bot.playNext();
     expect(await client.llen(QUEUE_KEY)).toBe(0);
     expect(mockDownload).toHaveBeenCalledTimes(1);
-    expect(mockDownload).toHaveBeenCalledWith('abc123', TEST_GUILD_ID);
+    expect(mockDownload).toHaveBeenCalledWith('abc123', TEST_GUILD_ID, expect.any(AbortSignal));
     expect(play).toHaveBeenCalledTimes(1);
     expect(play).toHaveBeenCalledWith({ stream });
     expect(bot.nowPlaying).toMatchObject({ youtubeVideoId: 'abc123', youtubeVideoTitle: 'Test Song 1' });

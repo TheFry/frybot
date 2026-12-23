@@ -247,7 +247,9 @@ export async function playlistToVideos(playlistId: string, key: string): Promise
 }
 
 
-export async function download(songId: string, path?: string): Promise<Readable> {
+export async function download(songId: string, path?: string, signal?: AbortSignal): Promise<Readable> {
+  signal?.throwIfAborted();
+  const group = !!signal && process.platform !== 'win32';
   let downloadProcess: ChildProcess;
   let stderr = '';
   const args = [
@@ -264,10 +266,28 @@ export async function download(songId: string, path?: string): Promise<Readable>
   ];
 
   try {
-    downloadProcess = spawn(YT_DLP_CMD, args, { stdio: ['ignore', `${path ? 'ignore' : 'pipe'}`, 'pipe'], timeout: 60000 });
+    downloadProcess = spawn(YT_DLP_CMD, args, { stdio: ['ignore', `${path ? 'ignore' : 'pipe'}`, 'pipe'], timeout: 60000, detached: group });
   } catch(err) {
     logConsole({ msg: `ytdl error while downloading: ${err}` });
     throw(err);
+  }
+
+  // yt-dlp may be running FFmpeg or a JS solver. Stop the entire isolated
+  // process group on Linux and wait for close before reusing the output path.
+  if(signal) {
+    const cancel = () => {
+      if(group && downloadProcess.pid) {
+        try {
+          process.kill(-downloadProcess.pid, 'SIGKILL');
+        } catch(err) {
+          if((err as NodeJS.ErrnoException).code !== 'ESRCH') downloadProcess.kill('SIGKILL');
+        }
+      } else {
+        downloadProcess.kill('SIGKILL');
+      }
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    downloadProcess.once('close', () => signal.removeEventListener('abort', cancel));
   }
 
   downloadProcess.stderr?.on('data', (data) => {
@@ -304,7 +324,8 @@ export async function download(songId: string, path?: string): Promise<Readable>
     downloadProcess.stdout.once('error', err => output.destroy(err));
     downloadProcess.once('error', err => output.destroy(err));
     downloadProcess.once('close', code => {
-      if (code !== 0) output.destroy(failure(code));
+      if (signal?.aborted) output.destroy(signal.reason);
+      else if (code !== 0) output.destroy(failure(code));
       else output.end();
     });
     return output;
@@ -316,7 +337,9 @@ export async function download(songId: string, path?: string): Promise<Readable>
     });
 
     downloadProcess.on('close', async (code) => {
-      if(code !== 0) {
+      if(signal?.aborted) {
+        reject(signal.reason);
+      } else if(code !== 0) {
         const error = failure(code);
         logConsole({ msg: error.message, type: LogType.Error });
         reject(error);

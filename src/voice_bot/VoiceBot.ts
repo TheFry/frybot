@@ -69,6 +69,7 @@ export class VoiceBot {
   eventList: List<ChannelEvent | { type: 'idle' }>;
   readyForEvents: boolean;
   private pending?: AbortController;
+  private readonly lifetime = new AbortController();
   private downloading?: PlaylistEntry;
   private pauseRequested = false;
   nowPlaying: PlaylistEntry | null;
@@ -239,9 +240,10 @@ export class VoiceBot {
       let stream: Readable | undefined;
       for(let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
         try {
-          stream = await download(entry.youtubeVideoId, this.guildId);
+          stream = await download(entry.youtubeVideoId, this.guildId, signal);
           break;
         } catch(err) {
+          if(signal.aborted && err === signal.reason) break;
           logConsole({ msg: `${err}`, type: LogType.Error });
           // Classified failures come from the downloader. Preserve the retry
           // limit for legacy errors, but never replay a known rejection.
@@ -249,8 +251,11 @@ export class VoiceBot {
           const permanent = err instanceof Error && 'retryable' in err && err.retryable === false;
           if(rateLimited || (!permanent && attempt < 2)) {
             const waitMs = rateLimited ? 60_000 : 500 * 2 ** attempt;
-            await delay(waitMs, undefined, { signal }).catch(error => {
-              if(!signal.aborted) throw error;
+            // A skip cancels the track, not the queue's rate limit. Keep the
+            // playback lock until the cooldown ends or the worker stops.
+            const waitSignal = rateLimited ? this.lifetime.signal : signal;
+            await delay(waitMs, undefined, { signal: waitSignal }).catch(error => {
+              if(!waitSignal.aborted) throw error;
             });
           }
           if(permanent || rateLimited) break;
@@ -287,6 +292,7 @@ export class VoiceBot {
     if(!this.isConnected) return;
     this.isConnected = false;
     this.readyForEvents = false;
+    this.lifetime.abort();
     this.pending?.abort();
     this.eventList.abortBlocks();
     try {
