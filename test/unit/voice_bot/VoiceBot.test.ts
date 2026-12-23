@@ -35,7 +35,7 @@ jest.mock('../../../src/helpers/message_queue', () => ({
 }));
 
 jest.mock('../../../src/helpers/youtube', () => ({
-  download: mockDownload,
+  downloadPlayback: mockDownload,
 }));
 
 jest.mock('../../../src/helpers/logger', () => ({

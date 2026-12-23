@@ -15,7 +15,7 @@ import {
 import { InternalDiscordGatewayAdapterCreator, Snowflake } from 'discord.js';
 
 import { client } from './main';
-import { download } from '../helpers/youtube';
+import { downloadPlayback as download } from '../helpers/youtube';
 import { redisClient } from '../helpers/redis';
 import { getSong, addSong, PlaylistEntry } from '../helpers/playlist';
 import { dequeue } from '../helpers/message_queue';

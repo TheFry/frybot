@@ -1,6 +1,8 @@
 import axios from 'axios';
 import { ChildProcess, spawn } from 'child_process';
-import { open } from 'fs/promises';
+import { mkdtemp, open, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { basename, join } from 'path';
 import { LogType, logConsole } from './logger';
 import { PassThrough, Readable } from 'stream';
 import { hasProperties } from './common';
@@ -244,7 +246,24 @@ export async function playlistToVideos(playlistId: string, key: string): Promise
 }
 
 
-export async function download(songId: string, path?: string, signal?: AbortSignal): Promise<Readable> {
+// Voice playback still uses Discord's FFmpeg/volume pipeline. Avoid an extra
+// lossy MP3 encode first. Use a private directory so retries cannot resume
+// another track's partial file or overwrite a stream that's still playing.
+export async function downloadPlayback(songId: string, guildId: string, signal?: AbortSignal): Promise<Readable> {
+  const dir = await mkdtemp(join(tmpdir(), 'frybot-audio-'));
+  try {
+    return await runDownloader(songId, join(dir, basename(guildId) + '.audio'), true, signal);
+  } finally {
+    // The Linux worker can unlink an open file; its descriptor stays readable.
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+export function download(songId: string, path?: string, signal?: AbortSignal): Promise<Readable> {
+  return runDownloader(songId, path ? path + '.mp3' : '-', false, signal);
+}
+
+async function runDownloader(songId: string, outputPath: string, playback: boolean, signal?: AbortSignal): Promise<Readable> {
   signal?.throwIfAborted();
   const group = !!signal && process.platform !== 'win32';
   let downloadProcess: ChildProcess;
@@ -254,16 +273,16 @@ export async function download(songId: string, path?: string, signal?: AbortSign
     // The playback loop owns retries; don't multiply them inside yt-dlp.
     '--retries', '0', '--fragment-retries', '0', '--extractor-retries', '0',
     '--abort-on-unavailable-fragments',
-    '-x',
-    '--audio-format', 'mp3',
+    ...(playback ? ['-f', 'bestaudio[acodec=opus][ext=webm]/bestaudio/best']
+      : ['-x', '--audio-format', 'mp3']),
     '--force-overwrites',
     '--no-playlist',
-    '--output', `${path ? `${path}.mp3` : '-'}`,
+    '--output', outputPath,
     `https://www.youtube.com/watch?v=${songId}`
   ];
 
   try {
-    downloadProcess = spawn(YT_DLP_CMD, args, { stdio: ['ignore', `${path ? 'ignore' : 'pipe'}`, 'pipe'], timeout: 60000, detached: group });
+    downloadProcess = spawn(YT_DLP_CMD, args, { stdio: ['ignore', outputPath === '-' ? 'pipe' : 'ignore', 'pipe'], timeout: 60000, detached: group });
   } catch(err) {
     logConsole({ msg: `ytdl error while downloading: ${err}` });
     throw(err);
@@ -309,7 +328,7 @@ export async function download(songId: string, path?: string, signal?: AbortSign
     });
   };
 
-  if(!path) {
+  if(outputPath === '-') {
     if (!downloadProcess.stdout) {
        throw new Error('No stdout from yt-dlp process');
     }
@@ -342,11 +361,11 @@ export async function download(songId: string, path?: string, signal?: AbortSign
         reject(error);
       } else {
         try {
-          const f = await open(`${path}.mp3`, 'r');
+          const f = await open(outputPath, 'r');
           const stream = f.createReadStream();
           resolve(stream);
         } catch(err) {
-          logConsole({ msg: `Error creating read stream for ${path} - ${err}`, type: LogType.Error });
+          logConsole({ msg: `Error creating read stream for ${outputPath} - ${err}`, type: LogType.Error });
           reject(err);
         }
       }

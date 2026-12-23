@@ -6,12 +6,14 @@ import { EventEmitter, getEventListeners } from 'events';
 const mockAxiosGet = jest.fn();
 const mockSpawn = jest.fn();
 const mockOpen = jest.fn();
+const mockRm = jest.fn();
+const mockTemp = jest.fn().mockResolvedValue('/tmp/frybot-test' as never);
 
 jest.mock('axios', () => ({ get: mockAxiosGet }));
 
 jest.mock('child_process', () => ({ spawn: mockSpawn }));
 
-jest.mock('fs/promises', () => ({ open: mockOpen }));
+jest.mock('fs/promises', () => ({ open: mockOpen, mkdtemp: mockTemp, rm: mockRm }));
 
 jest.mock('../../../src/helpers/logger', () => ({
   logConsole: jest.fn(),
@@ -334,6 +336,48 @@ describe('youtube unit', () => {
       proc.emit('close', 0);
       expect(errorEmitted).toBe(false);
     });
+  });
+
+  it('prefers source Opus for playback, opens the result and removes temporary files', async () => {
+    const proc = makeProcess();
+    mockSpawn.mockReturnValueOnce(proc);
+    const audio = new PassThrough();
+    mockOpen.mockResolvedValueOnce({ createReadStream: () => audio } as never);
+    const result = yt.downloadPlayback('v1', '123');
+    await Promise.resolve();
+    proc.emit('close', 0);
+    await expect(result).resolves.toBe(audio);
+    const args = mockSpawn.mock.calls[0][1];
+    expect(args).toContain('bestaudio[acodec=opus][ext=webm]/bestaudio/best');
+    expect(args).not.toContain('-x');
+    expect(mockOpen).toHaveBeenCalledWith('/tmp/frybot-test/123.audio', 'r');
+    expect(mockRm).toHaveBeenCalledWith('/tmp/frybot-test', { recursive: true, force: true });
+  });
+
+  it('waits for cancelled playback to close before cleaning the temporary directory', async () => {
+    const ac = new AbortController();
+    const kill = jest.fn();
+    const proc = makeProcess({ kill });
+    mockSpawn.mockReturnValueOnce(proc);
+    const result = yt.downloadPlayback('v1', '123', ac.signal);
+    await Promise.resolve();
+    ac.abort();
+    expect(kill).toHaveBeenCalledWith('SIGKILL');
+    expect(mockRm).not.toHaveBeenCalled();
+    proc.emit('close', null);
+    await expect(result).rejects.toBe(ac.signal.reason);
+    expect(mockRm).toHaveBeenCalledWith('/tmp/frybot-test', { recursive: true, force: true });
+  });
+
+  it('removes partial playback downloads on failure', async () => {
+    const proc = makeProcess();
+    mockSpawn.mockReturnValueOnce(proc);
+    const result = yt.downloadPlayback('v1', '123');
+    await Promise.resolve();
+    proc.stderr.emit('data', 'HTTP Error 403');
+    proc.emit('close', 1);
+    await expect(result).rejects.toMatchObject({ retryable: false });
+    expect(mockRm).toHaveBeenCalledWith('/tmp/frybot-test', { recursive: true, force: true });
   });
 
   describe('download (file, with path)', () => {
