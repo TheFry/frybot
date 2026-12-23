@@ -1,4 +1,5 @@
 import { describe, expect, it, jest, beforeEach } from '@jest/globals';
+import { Readable } from 'stream';
 import { PlaylistEntry } from '../../../src/helpers/playlist';
 import { ChannelEvent } from '../../../src/helpers/common';
 
@@ -6,12 +7,16 @@ const mockGetSong = jest.fn();
 const mockAddSong = jest.fn().mockResolvedValue([] as never);
 const mockDequeue = jest.fn().mockResolvedValue([] as never);
 const mockDownload = jest.fn();
+const mockLlen = jest.fn().mockResolvedValue(0 as never);
+const mockCheckIfWatched = jest.fn();
 const mockSrem = jest.fn().mockResolvedValue(1 as never);
 const mockRpush = jest.fn().mockResolvedValue(1 as never);
 
 jest.mock('../../../src/helpers/redis', () => ({
   redisClient: {
     srem: mockSrem,
+    llen: mockLlen,
+    checkIfWatched: mockCheckIfWatched,
     rpush: mockRpush,
   },
   newClient: jest.fn(),
@@ -183,7 +188,7 @@ describe('VoiceBot', () => {
       expect(mockGetSong).not.toHaveBeenCalled();
     });
 
-    it('pushes stop event when getSong returns nothing', async () => {
+    it('pushes an idle event when getSong returns nothing', async () => {
       const bot = createBot();
       mockGetSong.mockResolvedValue(undefined as never);
       await bot.playNext();
@@ -204,15 +209,40 @@ describe('VoiceBot', () => {
       expect(bot.nowPlaying).toEqual(testEntry);
     });
 
-    it('skips song after 3 download failures', async () => {
+    it('skips three failed attempts and plays only the next fresh stream', async () => {
       const bot = createBot();
-      mockGetSong.mockResolvedValue(testEntry as never);
-      mockDownload.mockRejectedValue(new Error('download error') as never);
+      const previous = Readable.from(['old']);
+      const next = Readable.from(['new']);
+      bot.audioResources.readStream = previous;
+      bot.nowPlaying = { ...testEntry, youtubeVideoId: 'old' };
+      const good = { ...testEntry, youtubeVideoId: 'next' };
+      mockGetSong.mockResolvedValueOnce(testEntry as never).mockResolvedValueOnce(good as never)
+        .mockResolvedValue(undefined as never);
+      mockDownload.mockImplementation(async id => {
+        if(id !== 'next') throw new Error('403');
+        return next;
+      });
 
       await bot.playNext();
 
+      expect(mockDownload.mock.calls.map(([id]) => id)).toEqual(['abc123', 'abc123', 'abc123', 'next']);
+      expect(previous.destroyed).toBe(true);
+      const { createAudioResource } = require('@discordjs/voice');
+      expect(createAudioResource).toHaveBeenCalledTimes(1);
+      expect(createAudioResource).toHaveBeenCalledWith(next, { inlineVolume: true });
+      expect(mockPlayerPlay).toHaveBeenCalledTimes(1);
+      expect(bot.nowPlaying).toBe(good);
+      expect(bot.lastPlayed?.youtubeVideoId).toBe('old');
+    });
+
+    it('schedules shutdown after the last song fails, without reusing a resource', async () => {
+      const bot = createBot();
+      mockGetSong.mockResolvedValueOnce(testEntry as never).mockResolvedValue(undefined as never);
+      mockDownload.mockRejectedValue(new Error('403') as never);
+      await bot.playNext();
       expect(mockDownload).toHaveBeenCalledTimes(3);
       expect(mockPlayerPlay).not.toHaveBeenCalled();
+      expect(bot.eventList.rpop()?.type).toBe('idle');
     });
 
     it('sets lastPlayed from nowPlaying', async () => {
@@ -236,6 +266,19 @@ describe('VoiceBot', () => {
   });
 
   describe('stop', () => {
+    it.each([false, true])('never drains an intact or late queue on passive shutdown (skip=%s)', async skip => {
+      const bot = createBot();
+      bot.readyForEvents = true;
+      // getSong returns undefined on a Redis error as well as on timeout.
+      mockGetSong.mockResolvedValueOnce(undefined as never);
+      mockLlen.mockResolvedValueOnce(2 as never);
+      await bot.playNext(skip);
+      await bot.processEvents();
+      expect(mockDequeue).not.toHaveBeenCalled();
+      expect(mockSrem).toHaveBeenCalledWith('frybot:reserved-channels', 'ch-1');
+      expect(mockCheckIfWatched).toHaveBeenCalledWith('frybot:reserved-channels', 'frybot:free-channels', 'ch-1');
+    });
+
     it('cleans up and releases channel', async () => {
       const bot = createBot();
       bot.readyForEvents = true;
@@ -389,6 +432,7 @@ describe('VoiceBot', () => {
       await bot.releaseChannel();
       expect(mockSrem).toHaveBeenCalledWith('frybot:reserved-channels', 'ch-1');
       expect(mockRpush).not.toHaveBeenCalled();
+      expect(mockCheckIfWatched).not.toHaveBeenCalled();
     });
 
     it('also adds to free channels when markFree=true', async () => {
@@ -405,6 +449,14 @@ describe('VoiceBot', () => {
       bot.cleanupAudio();
       expect(mockPlayerRemoveAllListeners).toHaveBeenCalled();
       expect(mockPlayerStop).toHaveBeenCalled();
+    });
+
+    it('removes only the mp3 output written by yt-dlp', () => {
+      const fs = require('fs');
+      fs.existsSync.mockReturnValueOnce(true);
+      createBot().cleanupAudio();
+      expect(fs.rmSync).toHaveBeenCalledTimes(1);
+      expect(fs.rmSync).toHaveBeenCalledWith('./guild-1.mp3');
     });
 
     it('destroys read stream if present', () => {
@@ -446,8 +498,8 @@ describe('VoiceBot', () => {
       expect(mockGetSong).toHaveBeenCalled();
     });
 
-    it('idle handler logs when transitioning from Buffering', async () => {
-      const { logConsole } = require('../../../src/helpers/logger') as { logConsole: jest.Mock };
+    it('idle handler advances after a buffering failure', async () => {
+      mockGetSong.mockResolvedValueOnce(undefined as never);
       const bot = createBot();
       await bot.addPlayerHandlers();
 
@@ -456,7 +508,7 @@ describe('VoiceBot', () => {
       )?.[1] as ((oldState: { status: string }) => Promise<void>) | undefined;
 
       await idleHandler?.({ status: 'buffering' });
-      expect(logConsole).toHaveBeenCalled();
+      expect(mockGetSong).toHaveBeenCalledTimes(1);
     });
 
     it('error handler logs when called', async () => {
@@ -503,15 +555,117 @@ describe('VoiceBot', () => {
     });
   });
 
-  describe('playNext - cancelWatch race', () => {
-    it('returns early when cancelWatch emits before getSong resolves', async () => {
+  describe('playNext - cancellation', () => {
+    it('stop aborts the underlying pending queue read', async () => {
       const bot = createBot();
-      // getSong never resolves — cancelWatch wins the race
-      mockGetSong.mockReturnValue(new Promise(() => {}) as never);
-      setImmediate(() => bot.cancelWatch.emit('stop'));
-
-      await bot.playNext();
+      let aborted = false;
+      mockGetSong.mockImplementationOnce((_channel, _timeout, signal) => new Promise<void>(resolve => {
+        (signal as AbortSignal).addEventListener('abort', () => {
+          aborted = true;
+          resolve();
+        });
+      }));
+      const playing = bot.playNext();
+      await new Promise(resolve => setImmediate(resolve));
+      await bot.stop();
+      await playing;
+      expect(aborted).toBe(true);
       expect(mockPlayerPlay).not.toHaveBeenCalled();
+      expect(bot.eventList.len).toBe(0);
+    });
+
+    it('discards a download that finishes after stop and releases only once it settles', async () => {
+      const bot = createBot();
+      mockGetSong.mockResolvedValueOnce(testEntry as never);
+      const { promise, resolve } = Promise.withResolvers<Readable>();
+      mockDownload.mockReturnValueOnce(promise);
+      const playing = bot.playNext();
+      await new Promise(done => setImmediate(done));
+      expect(mockDownload).toHaveBeenCalled();
+      const stopped = bot.stop();
+      expect(mockSrem).not.toHaveBeenCalled();
+      expect(mockDequeue).toHaveBeenCalledWith(bot.redis_queueKey, -1);
+      // A new song arrives while this worker is still reserved.
+      mockLlen.mockResolvedValueOnce(1 as never);
+      const late = Readable.from(['stopped']);
+      resolve(late);
+      await Promise.all([playing, stopped]);
+      expect(late.destroyed).toBe(true);
+      expect(mockPlayerPlay).not.toHaveBeenCalled();
+      expect(mockSrem).toHaveBeenCalledTimes(1);
+      expect(mockLlen).toHaveBeenCalledWith(bot.redis_queueKey);
+      expect(mockSrem.mock.invocationCallOrder[0]).toBeLessThan(mockLlen.mock.invocationCallOrder[0]);
+      expect(mockCheckIfWatched).toHaveBeenCalledWith('frybot:reserved-channels', 'frybot:free-channels', 'ch-1');
+    });
+
+    it('serializes skip with the previous download and ignores the cancelled track', async () => {
+      const bot = createBot();
+      const next = { ...testEntry, youtubeVideoId: 'next' };
+      mockGetSong.mockResolvedValueOnce(testEntry as never).mockResolvedValueOnce(next as never);
+      const { promise, resolve } = Promise.withResolvers<Readable>();
+      mockDownload.mockReturnValueOnce(promise).mockResolvedValueOnce(Readable.from(['next']) as never);
+      const initial = bot.playNext();
+      await new Promise(done => setImmediate(done));
+      const skipped = bot.playNext(true);
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+      const late = Readable.from(['old']);
+      resolve(late);
+      await Promise.all([initial, skipped]);
+      expect(late.destroyed).toBe(true);
+      expect(mockPlayerPlay).toHaveBeenCalledTimes(1);
+      expect(bot.nowPlaying).toBe(next);
+    });
+
+    it('applies both rapid skips while the first download is still pending', async () => {
+      const bot = createBot();
+      const queue = ['A', 'B', 'C'].map(youtubeVideoId => ({ ...testEntry, youtubeVideoId }));
+      mockGetSong.mockImplementation(async () => queue.shift());
+      const { promise, resolve } = Promise.withResolvers<Readable>();
+      mockDownload.mockReturnValueOnce(promise).mockImplementation(async id => Readable.from([id]));
+      const initial = bot.playNext();
+      await new Promise(done => setImmediate(done));
+      expect(mockDownload).toHaveBeenCalledWith('A', 'guild-1');
+      const skipOne = bot.playNext(true);
+      const skipTwo = bot.playNext(true);
+      resolve(Readable.from(['A']));
+      await Promise.all([initial, skipOne, skipTwo]);
+      expect(mockDownload.mock.calls.map(([id]) => id)).toEqual(['A', 'C']);
+      expect(mockPlayerPlay).toHaveBeenCalledTimes(1);
+      expect(bot.nowPlaying?.youtubeVideoId).toBe('C');
+    });
+
+    it.each([false, true])('a startup skip consumes the first song even when its read has not completed (started=%s)', async started => {
+      const bot = createBot();
+      const queue = ['A', 'B'].map(youtubeVideoId => ({ ...testEntry, youtubeVideoId }));
+      mockGetSong.mockImplementation(async () => queue.shift());
+      if(started) {
+        mockGetSong.mockImplementationOnce((_channel, _timeout, signal) => new Promise<void>(resolve => {
+          (signal as AbortSignal).addEventListener('abort', () => resolve());
+        }));
+      }
+      mockDownload.mockImplementation(async id => Readable.from([id]));
+      const initial = bot.playNext();
+      if(started) await new Promise(done => setImmediate(done));
+      await Promise.all([initial, bot.playNext(true)]);
+      expect(mockDownload.mock.calls.map(([id]) => id)).toEqual(['B']);
+      expect(bot.nowPlaying?.youtubeVideoId).toBe('B');
+    });
+
+    it('applies pause from a pending download when audio starts', async () => {
+      const bot = createBot();
+      await bot.addPlayerHandlers();
+      const playing = mockPlayerOn.mock.calls.find(([name]) => name === 'playing')![1] as () => void;
+      mockGetSong.mockResolvedValueOnce(testEntry as never);
+      const { promise, resolve } = Promise.withResolvers<Readable>();
+      mockDownload.mockReturnValueOnce(promise);
+      const initial = bot.playNext();
+      await new Promise(done => setImmediate(done));
+      await bot.pause();
+      expect(mockPlayerPause).not.toHaveBeenCalled();
+      resolve(Readable.from(['test']));
+      await initial;
+      playing();
+      expect(mockPlayerPause).toHaveBeenCalledTimes(1);
     });
 
     it('does not play when getSong returns undefined (queue empty)', async () => {

@@ -1,3 +1,4 @@
+import { getEventListeners } from 'events';
 import { describe, expect, it, jest, beforeEach } from '@jest/globals';
 
 const mockEnqueue = jest.fn();
@@ -98,8 +99,37 @@ describe('message_queue unit', () => {
       expect(result).toHaveLength(0);
     });
 
+    it('disconnects a blocked Redis reader on abort and removes the listener', async () => {
+      const controller = new AbortController();
+      const { promise, reject } = Promise.withResolvers<never>();
+      mockDuplicate.mockReturnValueOnce({ brpop: mockBrpop, disconnect: mockDisconnect });
+      mockBrpop.mockReturnValueOnce(promise);
+      mockDisconnect.mockImplementationOnce(() => reject(new Error('connection closed')));
+      const pending = dequeue('q', 1, 600, controller.signal);
+      expect(mockBrpop).toHaveBeenCalledWith('q', 600);
+      controller.abort();
+      await expect(pending).resolves.toEqual([]);
+      expect(mockDisconnect).toHaveBeenCalledTimes(1);
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    });
+
+    it('does not start a cancelled read', async () => {
+      await expect(dequeue('q', 1, 600, AbortSignal.abort())).resolves.toEqual([]);
+      expect(mockDuplicate).not.toHaveBeenCalled();
+    });
+
+    it('releases the connection and listener when brpop rejects', async () => {
+      const controller = new AbortController();
+      mockDuplicate.mockReturnValueOnce({ brpop: mockBrpop, disconnect: mockDisconnect });
+      mockBrpop.mockRejectedValueOnce(new Error('network error') as never);
+      const result = await dequeue('q', 1, 5, controller.signal);
+      expect(result[0].error).toContain('network error');
+      expect(mockDisconnect).toHaveBeenCalledTimes(1);
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+    });
+
     it('uses brpop when timeout is provided', async () => {
-      mockDuplicate.mockResolvedValue({
+      mockDuplicate.mockReturnValue({
         brpop: mockBrpop,
         disconnect: mockDisconnect,
       } as never);
@@ -109,13 +139,16 @@ describe('message_queue unit', () => {
         [null, 1],
       ] as never);
 
-      const result = await dequeue('q', 1, 5);
+      const controller = new AbortController();
+      const result = await dequeue('q', 1, 5, controller.signal);
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+      expect(mockDisconnect).toHaveBeenCalledTimes(1);
       expect(mockBrpop).toHaveBeenCalledWith('q', 5);
       expect(result[0].message).toEqual({ hello: 'world' });
     });
 
     it('returns empty when brpop times out (returns null)', async () => {
-      mockDuplicate.mockResolvedValue({
+      mockDuplicate.mockReturnValue({
         brpop: mockBrpop,
         disconnect: mockDisconnect,
       } as never);

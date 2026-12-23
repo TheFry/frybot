@@ -22,11 +22,9 @@ import { Mutex } from 'async-mutex';
 import { List } from '../helpers/list';
 import { ChannelEvent } from '../helpers/common';
 import { LogType, logConsole } from '../helpers/logger';
-import { EventEmitter, once } from 'events';
 import { Readable } from 'stream';
 
 const VOICE_VOLUME = 0.15;
-const CANCEL_WATCH_EVENT = 'stop';
 
 
 interface AudioResources {
@@ -67,9 +65,11 @@ export class VoiceBot {
   audioResources: AudioResources;
   redis_queueKey: string;
   resourceLock: Mutex;
-  eventList: List<ChannelEvent>;
+  eventList: List<ChannelEvent | { type: 'idle' }>;
   readyForEvents: boolean;
-  cancelWatch: EventEmitter;
+  private pending?: AbortController;
+  private downloading?: PlaylistEntry;
+  private pauseRequested = false;
   nowPlaying: PlaylistEntry | null;
   lastPlayed: PlaylistEntry | null;
 
@@ -85,7 +85,6 @@ export class VoiceBot {
     this.resourceLock = new Mutex();
     this.eventList = new List();
     this.readyForEvents = false;
-    this.cancelWatch = new EventEmitter();
     this.nowPlaying = null;
     this.lastPlayed = null;
   }
@@ -148,7 +147,13 @@ export class VoiceBot {
     const redis_watchedKey = 'frybot:reserved-channels';
     const redis_freeKey = 'frybot:free-channels';
     await redisClient?.srem(redis_watchedKey, this.channelId);
-    if(markFree) await redisClient?.rpush(redis_freeKey, this.channelId);
+    if(markFree) {
+      await redisClient?.rpush(redis_freeKey, this.channelId);
+    } else if(await redisClient?.llen(this.redis_queueKey)) {
+      // /play may have enqueued while we waited for a cancelled download.
+      // Check after SREM so new requests either wake a worker or are seen here.
+      await redisClient?.checkIfWatched(redis_watchedKey, redis_freeKey, this.channelId);
+    }
   }
 
 
@@ -158,103 +163,142 @@ export class VoiceBot {
       logConsole({ msg: `${err}`, type: LogType.Error });
     });
 
-    this.audioResources.player.on(AudioPlayerStatus.Idle, async (oldSate) => {
-      switch(oldSate.status) {
-        case AudioPlayerStatus.Playing:
-          await this.resourceLock.acquire();
-          try {
-            await this.playNext();
-          } catch(err) {
-            logConsole({ msg: `Failed playing song - ${err}`, type: LogType.Error });
-            try {
-              this.cleanupAudio();
-              await this.releaseChannel(true);
-            } catch(cleanupErr) {
-              logConsole({ msg: `Cleanup also failed - ${cleanupErr}`, type: LogType.Error });
-            }
-          } finally {
-            this.resourceLock.release();
-          }
-          break;
-        case AudioPlayerStatus.Buffering:
-          logConsole({ msg: 'Was buffering or something', type: LogType.Error });
-      }
+    this.audioResources.player.on(AudioPlayerStatus.Playing, () => {
+      if(this.pauseRequested) this.audioResources.player.pause();
+    });
+
+    this.audioResources.player.on(AudioPlayerStatus.Idle, async () => {
+      await this.advance();
     });
   }
 
 
-  // Called when player enters the idle state. After playing
-  // If the queue isn't empty, play the next song.
-  // Otherwise, clean up all resources associated with guild.
-  async playNext(skip = false): Promise<void> {
-    let retries = 3;
-
-    if(this.audioResources.player.state.status === AudioPlayerStatus.Playing && !skip) {
-      return;
-    }
-
-    this.lastPlayed = this.nowPlaying;
-    this.nowPlaying = null;
-
-    const promises: Promise<unknown> [] = [];
-    promises.push(getSong(this.channelId, skip ? -1 : this.idleTimeout));
-    promises.push(once(this.cancelWatch, CANCEL_WATCH_EVENT));
-    const event = await Promise.race(promises);
-    if(Array.isArray(event)) {
-      logConsole({ msg: `playNext cancel event on channel ${this.channelId}`});
-      return;
-    }
-
-    const entry = event as PlaylistEntry;
-    if(!entry) {
-      logConsole({ msg: `Nothing in the queue for ${this.channelId}. Cleaning up` });
-      this.eventList.lpush({ type: 'stop', channelId: this.channelId });
-      return;
-    }
-    
-    while(retries > 0) {
+  // Startup, idle transitions and skip share one failure/cleanup path.
+  async advance(skip = false) {
+    try {
+      await this.playNext(skip);
+    } catch(err) {
+      logConsole({ msg: `Failed playing song - ${err}`, type: LogType.Error });
       try {
-        this.audioResources.readStream = await download(entry.youtubeVideoId, this.guildId);
-        break;
-      } catch(err) {
-        logConsole({ msg: `${err}`, type: LogType.Error });
-        retries--;
+        await this.stop('error');
+      } catch(cleanupErr) {
+        logConsole({ msg: `Cleanup also failed - ${cleanupErr}`, type: LogType.Error });
       }
     }
+  }
 
-    // Failed downloading youtube video. For now, just skip the video
-    if(!this.audioResources.readStream) {
-      logConsole({ msg: `Skipping ${entry.youtubeVideoId}`, type: LogType.Warn });
+
+  async playNext(skip = false): Promise<void> {
+    if(!this.isConnected) return;
+    if(!skip && (this.pending || this.audioResources.player.state.status !== AudioPlayerStatus.Idle)) return;
+
+    // A skip supersedes an idle wait or download. Only one writer may use the
+    // guild's mp3 at a time, even if yt-dlp is still finishing the old track.
+    this.pending?.abort();
+    const request = new AbortController();
+    this.pending = request;
+    try {
+      await this.resourceLock.runExclusive(async () => {
+        if(!this.isConnected) return;
+        if(skip) this.audioResources.player.stop(true);
+        this.audioResources.readStream?.destroy();
+        delete this.audioResources.readStream;
+        delete this.audioResources.discordResource;
+        if(this.nowPlaying) this.lastPlayed = this.nowPlaying;
+        this.nowPlaying = null;
+        await this.playQueued(skip, request.signal);
+      });
+    } finally {
+      if(this.pending === request) {
+        this.pending = undefined;
+        this.downloading = undefined;
+      }
+    }
+  }
+
+
+  private async playQueued(skip: boolean, signal: AbortSignal) {
+    while(this.isConnected) {
+      const entry = signal.aborted ? undefined :
+        await getSong(this.channelId, skip ? -1 : this.idleTimeout, signal);
+      if(signal.aborted) {
+        // A newer skip superseded this advance before it claimed a song.
+        // Consume its slot once, even when multiple skips queued behind a
+        // download. A real stop instead owns the drain and cancels all reads.
+        if(!entry && this.isConnected) await getSong(this.channelId, -1);
+        return;
+      }
+      if(!entry) {
+        logConsole({ msg: `Nothing in the queue for ${this.channelId}. Cleaning up` });
+        this.eventList.lpush({ type: 'idle' });
+        return;
+      }
+
+      this.downloading = entry;
+      let stream: Readable | undefined;
+      for(let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
+        try {
+          stream = await download(entry.youtubeVideoId, this.guildId);
+          break;
+        } catch(err) {
+          logConsole({ msg: `${err}`, type: LogType.Error });
+        }
+      }
+      this.downloading = undefined;
+      if(signal.aborted) {
+        stream?.destroy();
+        return;
+      }
+      if(!stream) {
+        logConsole({ msg: `Skipping ${entry.youtubeVideoId}`, type: LogType.Warn });
+        continue;
+      }
+
+      this.audioResources.readStream = stream;
+      try {
+        const resource = createAudioResource(stream, { inlineVolume: true });
+        resource.volume?.setVolume(VOICE_VOLUME);
+        this.audioResources.discordResource = resource;
+        this.audioResources.player.play(resource);
+      } catch(err) {
+        await addSong(this.channelId, [entry], true);
+        throw err;
+      }
+      this.nowPlaying = entry;
+      logConsole({ msg: `Channel ${this.channelId} - playing ${entry.youtubeVideoTitle}`, type: LogType.Debug });
       return;
     }
-
-    try {
-      this.audioResources.discordResource = createAudioResource(this.audioResources.readStream, { inlineVolume: true });
-      this.audioResources.discordResource.volume?.setVolume(VOICE_VOLUME);
-      this.audioResources.player.play(this.audioResources.discordResource);
-    } catch(err) {
-      await addSong(this.channelId, [entry], true);
-      throw err;
-    }
-    this.nowPlaying = entry;
-    logConsole({ msg: `Channel ${this.channelId} - playing ${entry.youtubeVideoTitle}`, type: LogType.Debug });
   }
 
 
-  async stop() {
+  async stop(reason: 'stop' | 'idle' | 'error' = 'stop') {
+    if(!this.isConnected) return;
+    this.isConnected = false;
     this.readyForEvents = false;
-    this.cancelWatch.emit(CANCEL_WATCH_EVENT);
-    this.cleanupAudio();
+    this.pending?.abort();
     this.eventList.abortBlocks();
-    await dequeue(`${this.redis_queueKey}`, -1);
-    await this.releaseChannel();
-    delete connectedGuilds[this.guildId];
-    delete voicebotList[this.channelId];
+    try {
+      // Stop audio immediately even for a long queue. Drain the queue while
+      // waiting for a cancelled download to finish writing the guild file.
+      const drain = reason === 'stop' ? dequeue(this.redis_queueKey, -1) : undefined;
+      try {
+        await this.resourceLock.runExclusive(() => this.cleanupAudio());
+      } finally {
+        await drain;
+      }
+    } finally {
+      delete connectedGuilds[this.guildId];
+      delete voicebotList[this.channelId];
+      await this.releaseChannel(reason === 'error');
+    }
   }
 
-  
+
   async pause(unpause = false) {
     const currentState = this.audioResources.player.state.status;
+    this.pauseRequested = !unpause;
+    // During a download or buffering, apply pause on the Playing transition.
+    if(currentState === AudioPlayerStatus.Idle || currentState === AudioPlayerStatus.Buffering) return;
     let status;
     if(unpause && currentState === AudioPlayerStatus.Paused) {
       status = this.audioResources.player.unpause();
@@ -272,10 +316,9 @@ export class VoiceBot {
   }
 
   async replay() {
-    if(this.nowPlaying) {
-      addSong(this.channelId, [ this.nowPlaying ], true);
-    } else if(this.lastPlayed) {
-      addSong(this.channelId, [ this.lastPlayed ], true);
+    const song = this.nowPlaying ?? this.downloading ?? this.lastPlayed;
+    if(song) {
+      await addSong(this.channelId, [song], true);
     } else {
       logConsole({ msg: 'Error: Could not replay. No now playing or last played vars are set!', type: LogType.Error });
     }
@@ -294,7 +337,8 @@ export class VoiceBot {
     try {
       const channel = getVoiceConnection(this.guildId);
       if(channel) channel.destroy();
-      if(fs.existsSync(`./${this.guildId}`)) fs.rmSync(`./${this.guildId}`);
+      const path = `./${this.guildId}.mp3`;
+      if(fs.existsSync(path)) fs.rmSync(path);
     } catch(err) {
       logConsole({ msg: `Cleanup error for guild ${this.guildId} - ${err}`, type: LogType.Error });
     }
@@ -307,12 +351,12 @@ export class VoiceBot {
       if(!event) continue;
       
       switch(event.type) {
+        case 'idle':
         case 'stop':
-          this.readyForEvents = false;
-          await this.stop();
+          await this.stop(event.type);
           break;
         case 'skip':
-          await this.playNext(true);
+          void this.advance(true);
           break;
         case 'pause':
           await this.pause(false);

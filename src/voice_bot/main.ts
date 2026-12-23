@@ -10,6 +10,8 @@ import { LogType, logConsole } from '../helpers/logger';
 const DC_TOKEN = process.env['DC_TOKEN'] || '';
 export const client: DiscordClient = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] }) as DiscordClient;
 const watchQueues = true;
+// Buffer only for channels this worker is claiming, not every Pub/Sub message.
+const starting = new Map<Snowflake, ChannelEvent[]>();
 
 
 client.login(DC_TOKEN)
@@ -22,8 +24,8 @@ client.login(DC_TOKEN)
 client.once('clientReady', async () => {
   logConsole({ msg: 'Client logged in!' });
   const redisClient = await newRedisClient();
-  reserveChannels(redisClient);
-  watchChannelEvents(redisClient);
+  await watchChannelEvents(redisClient);
+  void reserveChannels(redisClient);
 });
 
 
@@ -67,21 +69,11 @@ async function reserveChannels(redisClient: Redis) {
 
     connectedGuilds[guildId] = true;
     const bot = voicebotList[channelId] as VoiceBot;
-    try {
-      await bot.playNext();
-    } catch(err) {
-      logConsole({ msg: `Error running first playNext - ${err}`, type: LogType.Error });
-      await bot.resourceLock.acquire();
-      bot.cleanupAudio();
-      bot.releaseChannel(true);
-      delete connectedGuilds[guildId as string];
-      delete voicebotList[channelId];
-      bot.resourceLock.release();
-      return 1;
-    }
-    
+    for(const event of starting.get(channelId) ?? []) bot.eventList.lpush(event);
     bot.readyForEvents = true;
-    bot.processEvents();
+    void bot.processEvents().catch(err => logConsole({ msg: `Channel events failed - ${err}`, type: LogType.Error }));
+    // Do not block commands or other channel reservations behind yt-dlp.
+    void bot.advance();
     logConsole({ msg: `Success! Watching channel ${channelId}` });
     await redisClient.setnx(`discord:channel:${channelId}:bot-id`, client.application?.id as string);
     return 0;
@@ -90,6 +82,7 @@ async function reserveChannels(redisClient: Redis) {
   // Init channels already in redis we're assigned to
   const watched = await redisClient.smembers(WATCHED_CHANNELS_KEY);
   for(const channel of watched) {
+    starting.set(channel, []);
     const id = await getBotId(channel);
     if(id && id === client.application?.id) {
       try {
@@ -98,6 +91,7 @@ async function reserveChannels(redisClient: Redis) {
         logConsole({ msg: `Init channel error - ${err}`, type: LogType.Error });
       }
     }
+    starting.delete(channel);
   }
 
   const freeChannelsClient = redisClient.duplicate();
@@ -112,10 +106,12 @@ async function reserveChannels(redisClient: Redis) {
     }
     if(!response) continue;  // Make typescript happy. This should always return something
     const channelId = response[1];
+    starting.set(channelId, []);
     let wasAdded;
     try {
       wasAdded = await redisClient.sadd(WATCHED_CHANNELS_KEY, channelId);
     } catch(err) {
+      starting.delete(channelId);
       logConsole({ msg: `sadd error for channel ${channelId} - ${err}`, type: LogType.Error });
       await releaseChannel(channelId);
       continue;
@@ -126,6 +122,7 @@ async function reserveChannels(redisClient: Redis) {
     // If that's the case, only one of them will return 1 here, and the other
     // should just ignore if 0 is returned. 
     if(wasAdded === 0) {
+      starting.delete(channelId);
       logConsole({ msg: `Looks like someone is already watching ${channelId}` });
       continue;
     }
@@ -134,6 +131,8 @@ async function reserveChannels(redisClient: Redis) {
       await initChannel(channelId);
     } catch(err) {
       logConsole({ msg: `Init channel error - ${err}` });
+    } finally {
+      starting.delete(channelId);
     }
   } 
 }
@@ -141,7 +140,6 @@ async function reserveChannels(redisClient: Redis) {
 
 async function watchChannelEvents(redisClient: Redis) {
   const subscriber = redisClient.duplicate();
-  subscriber.subscribe(CHANNEL_EVENT_KEY);
 
   subscriber.on('message', async (channel, message) => {
     let event: ChannelEvent;
@@ -152,20 +150,19 @@ async function watchChannelEvents(redisClient: Redis) {
       return;
     }
 
-    if(!event.type || !event.channelId) {
+    if(!event?.type || !event.channelId) {
       logConsole({ msg: `Channel event subscriber error - Invalid event\n${JSON.stringify(event, null, 2)}`, type: LogType.Warn });
       return;
     }
 
-    if(!Object.keys(voicebotList).includes(event.channelId)) return;
     const bot = voicebotList[event.channelId];
 
-    if(bot !== undefined && bot.readyForEvents) {
-      bot.eventList.lpush(event);
-    }
+    if(bot?.readyForEvents) bot.eventList.lpush(event);
+    else starting.get(event.channelId)?.push(event);
   });
 
   subscriber.on('error', (err) => {
     logConsole({ msg: `Channel event subscriber error - ${err}`, type: LogType.Error });
   });
+  await subscriber.subscribe(CHANNEL_EVENT_KEY);
 }

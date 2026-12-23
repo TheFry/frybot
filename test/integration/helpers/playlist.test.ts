@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { once } from 'events';
 import { addSong, getSong } from '../../../src/helpers/playlist';
 import { dequeue } from '../../../src/helpers/message_queue';
 import { newClient, redisClient } from '../../../src/helpers/redis';
@@ -66,6 +67,25 @@ describe('Test playlist helper functions', () => {
     expect(responses.length).toBe(0);
     expect(await getSong(CHANNEL_ID, -1)).toBeUndefined();
   }, 10000);
+
+  it('cancels a blocked reader without stealing the next song', async () => {
+    const client = redisClient!;
+    const reader = client.duplicate();
+    const duplicate = jest.spyOn(client, 'duplicate').mockReturnValueOnce(reader);
+    const controller = new AbortController();
+    try {
+      await once(reader, 'ready');
+      const waiting = getSong(CHANNEL_ID, 10, controller.signal);
+      expect(duplicate).toHaveBeenCalledTimes(1);
+      controller.abort();
+      await expect(waiting).resolves.toBeUndefined();
+      expect(await addSong(CHANNEL_ID, [testVideos[0]])).toEqual([]);
+      expect(await getSong(CHANNEL_ID, -1)).toEqual(testVideos[0]);
+    } finally {
+      duplicate.mockRestore();
+      reader.disconnect();
+    }
+  });
 
   it('should add songs with inFront=true and retrieve them first', async () => {
     await addSong(CHANNEL_ID, [testVideos[0]]);
