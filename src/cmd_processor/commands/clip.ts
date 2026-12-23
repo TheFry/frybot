@@ -75,14 +75,14 @@ async function getModalData(interaction: ButtonInteraction, videoData: yt.YTSear
   const startTime = timeConverter(submission.fields.getTextInputValue(startTimeId));
   const duration = Number(submission.fields.getTextInputValue(durationId));
   if(!startTime) {
-    await submission.update('Enter a valid start time (HH:MM:SS).');
+    await submission.update({ content: 'Enter a valid start time (HH:MM:SS).', components: [] });
     return null;
   }
   if(!Number.isFinite(duration) || duration <= 0 || duration > MAX_CLIP_SECONDS) {
-    await submission.update(`Enter a positive clip duration of at most ${MAX_CLIP_SECONDS} seconds.`);
+    await submission.update({ content: `Enter a positive clip duration of at most ${MAX_CLIP_SECONDS} seconds.`, components: [] });
     return null;
   }
-  await submission.update('Trimming Video...');
+  await submission.update({ content: 'Trimming Video...', components: [] });
   addInteraction(submission);
   return { startTime, duration, interaction: submission };
 }
@@ -154,7 +154,7 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
   const result = await getSelection(interaction, q);
   if(!result) return;
   const [selection, modalInteraction] = result;
-  await interaction.editReply({ content: `Editing ${selection.name}`, components: [] });
+  // showModal must be the first response to the button, before any message edits.
   const modalData = await getModalData(modalInteraction, selection);
   if(!modalData) return;
   const job: ClipJob = {

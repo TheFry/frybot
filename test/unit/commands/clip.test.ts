@@ -56,6 +56,8 @@ describe('clip command', () => {
 
       await execute(interaction);
 
+      expect(interaction.editReply).not.toHaveBeenCalled();
+      expect(modalSubmission.update).toHaveBeenCalledWith({ content: 'Trimming Video...', components: [] });
       const picker = mockMsg.awaitMessageComponent.mock.calls[0][0] as { filter: (event: unknown) => boolean };
       expect(picker.filter({ user: { id: 'other' } })).toBe(false);
       expect(picker.filter(btnInteraction)).toBe(true);
@@ -189,7 +191,7 @@ describe('clip command', () => {
       const interaction = createMockInteraction({ queryString: 'https://youtu.be/dQw4w9WgXcQ' });
       jest.mocked(interaction.reply).mockResolvedValue(message as never);
       await execute(interaction);
-      expect(modal.update).toHaveBeenCalledWith(expect.stringContaining(reason));
+      expect(modal.update).toHaveBeenCalledWith({ content: expect.stringContaining(reason), components: [] });
       expect(mockEnqueue).not.toHaveBeenCalled();
     });
 
@@ -211,7 +213,7 @@ describe('clip command', () => {
 
       await execute(interaction);
 
-      expect(modalSubmission.update).toHaveBeenCalledWith('Enter a positive clip duration of at most 60 seconds.');
+      expect(modalSubmission.update).toHaveBeenCalledWith({ content: 'Enter a positive clip duration of at most 60 seconds.', components: [] });
       expect(mockEnqueue).not.toHaveBeenCalled();
     });
 
@@ -233,7 +235,7 @@ describe('clip command', () => {
 
       await execute(interaction);
 
-      expect(modalSubmission.update).toHaveBeenCalledWith('Enter a positive clip duration of at most 60 seconds.');
+      expect(modalSubmission.update).toHaveBeenCalledWith({ content: 'Enter a positive clip duration of at most 60 seconds.', components: [] });
       expect(mockEnqueue).not.toHaveBeenCalled();
     });
 

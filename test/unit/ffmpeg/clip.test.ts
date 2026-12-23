@@ -42,8 +42,9 @@ jest.mock('../../../src/helpers/logger', () => ({
 }));
 
  
-const { clip, validateClipJob } = require('../../../src/ffmpeg/clip') as {
+const { clip, validateClipJob, processClipJob } = require('../../../src/ffmpeg/clip') as {
   clip: (job: ClipJob) => Promise<void>;
+  processClipJob: (message: unknown) => Promise<void>;
   validateClipJob: (message: unknown) => boolean;
 };
 
@@ -61,8 +62,21 @@ describe('clip function', () => {
     mockDownload.mockResolvedValue(new Readable({ read() { this.push(null); } }) as never);
   });
 
+  it('answers legacy jobs above the new limit without starting a download', async () => {
+    await processClipJob({ ...testJob, duration: 90 });
+    expect(mockEnqueue).toHaveBeenCalledWith('frybot:interaction-queue', [
+      { interactionId: '999', content: expect.stringContaining('at most 60 seconds') },
+    ]);
+    expect(mockDownload).not.toHaveBeenCalled();
+  });
+
+  it('does not issue a response to a missing interaction', async () => {
+    await processClipJob(null);
+    expect(mockEnqueue).not.toHaveBeenCalled();
+  });
+
   it('downloads video and sets up ffmpeg pipeline', async () => {
-    const pending = clip(testJob);
+    const pending = processClipJob(testJob);
     await new Promise(resolve => setImmediate(resolve));
 
     expect(mockDownload).toHaveBeenCalledWith('abc123', expect.any(String));

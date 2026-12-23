@@ -25,6 +25,18 @@ function cleanup(path: string, recursive = false) {
   }
 }
 
+export async function processClipJob(message: unknown) {
+  if(validateClipJob(message)) return clip(message);
+
+  // Jobs queued before a rollout may exceed the new duration limit.
+  const id = (message as Partial<ClipJob> | null)?.interactionId;
+  if(typeof id === 'string' && id) {
+    await respond({ interactionId: id, content: `Invalid clip request. Check the start time and use a duration of at most ${MAX_CLIP_SECONDS} seconds.` });
+  } else {
+    logConsole({ msg: 'Invalid clip job without an interaction ID', type: LogType.Error });
+  }
+}
+
 export async function clip(job: ClipJob) {
   const { interactionId } = job;
   const outputPath = join(MEDIA_DIR, randomBytes(8).toString('base64url') + '.mp3');
