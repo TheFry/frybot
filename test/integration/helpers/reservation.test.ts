@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import type Redis from 'ioredis';
@@ -13,8 +14,22 @@ describe('atomic voice channel ownership', () => {
     redis.channelReservation(watched, free, owner, queue, controls, channel, bot, action);
 
   beforeAll(async () => { redis = await newClient(); });
-  afterEach(async () => { await redis.del(watched, free, owner, queue, controls); });
+  afterEach(async () => { await redis.del(watched, free, owner, queue, controls, owner + ':claim'); });
   afterAll(() => { redis.disconnect(); });
+
+  it('returns the original win only for an exact retry after a lost reply', async () => {
+    await redis.lpush(queue, 'song');
+    await redis.lpush(free, channel);
+    const claim = (attempt: string) => redis.eval(
+      readFileSync('./redis_scripts/channelReservation.lua', 'utf8'), 5,
+      watched, free, owner, queue, controls, channel, 'worker-a', 'claim', attempt);
+    expect(await claim('original')).toBe(1);
+    expect(await claim('original')).toBe(1);
+    expect(await claim('different')).toBe(0);
+    expect(await redis.llen(free)).toBe(0);
+    await run('release');
+    expect(await redis.exists(owner + ':claim')).toBe(0);
+  });
 
   it('peeks without loss, replaces stale IDs and gives duplicate notifications only one winner', async () => {
     await redis.set(owner, 'stale-bot');

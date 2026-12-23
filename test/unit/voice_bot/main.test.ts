@@ -132,7 +132,7 @@ describe('voice_bot/main — reserveChannels', () => {
       await done;
 
       expect(VoiceBot.init).not.toHaveBeenCalled();
-      expect(mockReservation.mock.calls.map(args => args.at(-1))).toEqual(['recover', 'retry']);
+      expect(mockReservation.mock.calls.map(args => args[7])).toEqual(['recover', 'retry']);
     });
 
     it('skips a channel when its guild is already connected (deduplication guard)', async () => {
@@ -147,7 +147,7 @@ describe('voice_bot/main — reserveChannels', () => {
       await done;
 
       expect(VoiceBot.init).not.toHaveBeenCalled();
-      expect(mockReservation.mock.calls.map(args => args.at(-1))).toEqual(['recover', 'retry']);
+      expect(mockReservation.mock.calls.map(args => args[7])).toEqual(['recover', 'retry']);
       expect(connectedGuilds['guild-1']).toBe(true); // pre-existing entry untouched
     });
 
@@ -224,7 +224,7 @@ describe('voice_bot/main — reserveChannels', () => {
 
       expect(VoiceBot.init).toHaveBeenCalled();
       expect(connectedGuilds['guild-1']).toBeUndefined();
-      expect(mockReservation.mock.calls.map(args => args.at(-1))).toEqual(['recover', 'retry']);
+      expect(mockReservation.mock.calls.map(args => args[7])).toEqual(['recover', 'retry']);
     });
   });
 
@@ -241,7 +241,10 @@ describe('voice_bot/main — reserveChannels', () => {
       client.emit('clientReady', client);
       await done;
       expect(mockFreeClientBlmove).toHaveBeenCalledWith('frybot:free-channels', 'frybot:free-channels', 'RIGHT', 'RIGHT', 0);
-      expect(mockReservation.mock.calls.map(args => args.slice(-3))).toEqual([
+      const attempts = mockReservation.mock.calls.filter(args => args[7] === 'claim').map(args => args[8]);
+      expect(attempts).toEqual([expect.any(String), expect.any(String)]);
+      expect(attempts[0]).not.toBe(attempts[1]);
+      expect(mockReservation.mock.calls.map(args => args.slice(5, 8))).toEqual([
         ['ch-1', 'test-bot-id', 'claim'], ['ch-1', 'test-bot-id', 'retry'],
         ['ch-1', 'test-bot-id', 'defer'], ['ch-2', 'test-bot-id', 'claim'],
       ]);
@@ -257,7 +260,7 @@ describe('voice_bot/main — reserveChannels', () => {
       const done = onNextBlmove();
       client.emit('clientReady', client);
       await done;
-      expect(mockReservation.mock.calls.map(args => args.at(-1))).toEqual(['claim', 'recover']);
+      expect(mockReservation.mock.calls.map(args => args[7])).toEqual(['claim', 'recover']);
       expect(VoiceBot.init).not.toHaveBeenCalled();
     });
 
