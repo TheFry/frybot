@@ -22,7 +22,9 @@ jest.mock('@discordjs/voice', () => ({
 }));
 const mockDownload = jest.fn();
 jest.mock('../../src/helpers/youtube', () => ({
+  // Playback uses the dedicated source-audio helper once #27 is applied.
   download: mockDownload,
+  downloadPlayback: mockDownload,
   search: jest.fn().mockResolvedValue(mockYTSearchResults as never),
 }));
 
@@ -89,6 +91,7 @@ describe('E2E: Play flow', () => {
     });
     await bot.playNext();
     expect(await client.llen(QUEUE_KEY)).toBe(0);
+    expect(mockDownload).toHaveBeenCalledTimes(1);
     expect(mockDownload).toHaveBeenCalledWith('abc123', TEST_GUILD_ID);
     expect(play).toHaveBeenCalledTimes(1);
     expect(play).toHaveBeenCalledWith({ stream });
