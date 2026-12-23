@@ -15,6 +15,7 @@ import {
 import { InternalDiscordGatewayAdapterCreator, Snowflake } from 'discord.js';
 
 import { client } from './main';
+import { reservation } from './reservation';
 import { downloadPlayback as download } from '../helpers/youtube';
 import { redisClient } from '../helpers/redis';
 import { getSong, addSong, PlaylistEntry } from '../helpers/playlist';
@@ -119,43 +120,32 @@ export class VoiceBot {
 
   // init voice connection
   static async connect(options: ConnectOptions): Promise<AudioResources> {
-    let connection = getVoiceConnection(options.guildId);
-    if(!connection) {
-      connection = joinVoiceChannel({
-        channelId: options.channelId,
-        guildId: options.guildId,
-        adapterCreator: options.voiceAdapter
-      });
-      await entersState(connection, VoiceConnectionStatus.Ready, 5000);
-    }
-
-    // init audio player
-    const player = createAudioPlayer({
-      behaviors: {
-        noSubscriber: NoSubscriberBehavior.Pause,
-      },
+    // initChannel excludes live guilds. A leftover connection may point at
+    // a different channel or never have completed its Ready handshake.
+    getVoiceConnection(options.guildId)?.destroy();
+    const connection = joinVoiceChannel({
+      channelId: options.channelId,
+      guildId: options.guildId,
+      adapterCreator: options.voiceAdapter
     });
-
-    await entersState(player, AudioPlayerStatus.Idle, 5000);
-    const audioResources = { player: player };
-    connection.subscribe(player);
-    logConsole({msg: `Guild ${options.guildId} - audio player initialized in idle state to channel ${options.channelId} | ${options.channelName}`});
-    return audioResources;
+    try {
+      await entersState(connection, VoiceConnectionStatus.Ready, 5000);
+      const player = createAudioPlayer({
+        behaviors: { noSubscriber: NoSubscriberBehavior.Pause },
+      });
+      await entersState(player, AudioPlayerStatus.Idle, 5000);
+      connection.subscribe(player);
+      logConsole({msg: `Guild ${options.guildId} - audio player initialized in idle state to channel ${options.channelId} | ${options.channelName}`});
+      return { player };
+    } catch(err) {
+      connection.destroy();
+      throw err;
+    }
   }
 
 
-  // Release a voice channel
   async releaseChannel(markFree = false) {
-    const redis_watchedKey = 'frybot:reserved-channels';
-    const redis_freeKey = 'frybot:free-channels';
-    await redisClient?.srem(redis_watchedKey, this.channelId);
-    if(markFree) {
-      await redisClient?.rpush(redis_freeKey, this.channelId);
-    } else if(await redisClient?.llen(this.redis_queueKey)) {
-      // /play may have enqueued while we waited for a cancelled download.
-      // Check after SREM so new requests either wake a worker or are seen here.
-      await redisClient?.checkIfWatched(redis_watchedKey, redis_freeKey, this.channelId);
-    }
+    if(redisClient) await reservation(redisClient, this.channelId, client.application!.id, markFree ? 'error' : 'release');
   }
 
 
