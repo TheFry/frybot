@@ -17,6 +17,11 @@ declare module 'ioredis' {
       callback?: Callback<string>
     ): Result<[string | object, number | object], Context>;
 
+    channelReservation(
+      watched: string, free: string, owner: string, queue: string, controls: string,
+      channelId: Snowflake, botId: Snowflake, action: string, attempt?: string
+    ): Result<number, Context>;
+
     checkIfWatched(
       redis_watchedKey: string,
       redis_freeKey: string,
@@ -34,6 +39,11 @@ export async function newClient(url: string = REDIS_URL) {
   newClient.defineCommand('enqueue', {
     numberOfKeys: 2,
     lua: readFileSync(`${REDIS_SCRIPT_DIR}/enqueue.lua`).toString()
+  });
+
+  newClient.defineCommand('channelReservation', {
+    numberOfKeys: 5,
+    lua: readFileSync(`${REDIS_SCRIPT_DIR}/channelReservation.lua`).toString(),
   });
 
   newClient.defineCommand('checkIfWatched', {

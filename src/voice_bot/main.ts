@@ -4,7 +4,7 @@ import { Client, GatewayIntentBits, Snowflake } from 'discord.js';
 import { DiscordClient, CHANNEL_EVENT_KEY, ChannelEvent, WATCHED_CHANNELS_KEY, FREE_CHANNELS_KEY } from '../helpers/common';
 import { newClient as newRedisClient } from '../helpers/redis';
 import { VoiceBot, voicebotList, connectedGuilds } from './VoiceBot';
-import { getBotId } from '../helpers/playlist';
+import { reservation } from './reservation';
 import { LogType, logConsole } from '../helpers/logger';
 
 const DC_TOKEN = process.env['DC_TOKEN'] || '';
@@ -32,40 +32,30 @@ client.once('clientReady', async () => {
 // Watch redis for open queues. Try to reserve one
 async function reserveChannels(redisClient: Redis) {
   logConsole({ msg: 'Looking for open channels...' });
-  const coolDown = 5000; // How long to wait before looking for a new queue after failure
-
-  const releaseChannel = async(channelId: Snowflake) => {
-    await redisClient.multi()
-      .srem(WATCHED_CHANNELS_KEY, channelId)
-      .rpush(FREE_CHANNELS_KEY, channelId)
-      .exec();
-  };
+  const botId = client.application!.id;
+  const cooling = new Set<Snowflake>();
 
   const initChannel = async(channelId: Snowflake) => {
-    const guildId = await redisClient.get(`discord:channel:${channelId}:guild-id`);
-    if(!guildId || connectedGuilds[guildId]) {
-      const errText = `Can't watch ${channelId} - ${ !guildId 
-        ? 'There was no guildId found in redis. The cmd processor probably fucked up'
-        : `Already connected to ${guildId}`
-      }`;
-      logConsole({ msg: `${errText}`, type: LogType.Error });
-      await releaseChannel(channelId);
-      await setTimeout(coolDown);
-      return 1;
-    }
-
+    let guildId;
     try {
-      voicebotList[channelId] = await VoiceBot.init({ 
+      guildId = await redisClient.get(`discord:channel:${channelId}:guild-id`);
+      if(!guildId) throw new Error('Missing guild ID');
+      if(connectedGuilds[guildId]) throw new Error(`Already connected to guild ${guildId}`);
+      voicebotList[channelId] = await VoiceBot.init({
         channelId,
         guildId,
         idleTimeout: 600,
         voiceAdapter: (await client.guilds.fetch(guildId)).voiceAdapterCreator
-       });
+      });
     } catch(err) {
-      logConsole({ msg: `Error creating VoiceBot - ${err}`, type: LogType.Error });
-      await releaseChannel(channelId);
-      return 1;
-    }  
+      logConsole({ msg: `Error creating VoiceBot for ${channelId} - ${err}`, type: LogType.Error });
+      // Back off only this application/channel pair. Another worker may be
+      // able to join this guild immediately; other guilds must not wait.
+      cooling.add(channelId);
+      globalThis.setTimeout(() => cooling.delete(channelId), 5000).unref();
+      await reservation(redisClient, channelId, botId, 'retry');
+      return;
+    }
 
     connectedGuilds[guildId] = true;
     const bot = voicebotList[channelId] as VoiceBot;
@@ -75,66 +65,47 @@ async function reserveChannels(redisClient: Redis) {
     // Do not block commands or other channel reservations behind yt-dlp.
     void bot.advance();
     logConsole({ msg: `Success! Watching channel ${channelId}` });
-    await redisClient.setnx(`discord:channel:${channelId}:bot-id`, client.application?.id as string);
-    return 0;
   };
 
-  // Init channels already in redis we're assigned to
-  const watched = await redisClient.smembers(WATCHED_CHANNELS_KEY);
-  for(const channel of watched) {
-    starting.set(channel, []);
-    const id = await getBotId(channel);
-    if(id && id === client.application?.id) {
-      try {
-        await initChannel(channel);
-      } catch(err) {
-        logConsole({ msg: `Init channel error - ${err}`, type: LogType.Error });
-      }
-    }
-    starting.delete(channel);
-  }
-
-  const freeChannelsClient = redisClient.duplicate();
-  freeChannelsClient.on('error', err => logConsole({ msg: `Redis freeChannelsClient error - ${err}`, type: LogType.Error }));
-  while(watchQueues) {
-    let response;
-    try {
-      response = await freeChannelsClient.brpop(FREE_CHANNELS_KEY, 0);
-    } catch(err) {
-      logConsole({ msg: `freeChannelsClient brpop error - ${err}`, type: LogType.Error });
-      continue;
-    }
-    if(!response) continue;  // Make typescript happy. This should always return something
-    const channelId = response[1];
+  const tryChannel = async(channelId: Snowflake, action: 'recover' | 'claim') => {
     starting.set(channelId, []);
-    let wasAdded;
     try {
-      wasAdded = await redisClient.sadd(WATCHED_CHANNELS_KEY, channelId);
-    } catch(err) {
-      starting.delete(channelId);
-      logConsole({ msg: `sadd error for channel ${channelId} - ${err}`, type: LogType.Error });
-      await releaseChannel(channelId);
-      continue;
-    }
-
-    // Handle race condition where free-channels contains 2 entries for channelId
-    // Another bot may simultaneously try to add channelId to the watched-queues set. 
-    // If that's the case, only one of them will return 1 here, and the other
-    // should just ignore if 0 is returned. 
-    if(wasAdded === 0) {
-      starting.delete(channelId);
-      logConsole({ msg: `Looks like someone is already watching ${channelId}` });
-      continue;
-    }
-
-    try {
-      await initChannel(channelId);
-    } catch(err) {
-      logConsole({ msg: `Init channel error - ${err}` });
+      if(await reservation(redisClient, channelId, botId, action)) await initChannel(channelId);
     } finally {
       starting.delete(channelId);
     }
-  } 
+  };
+
+  const freeChannelsClient = redisClient.duplicate();
+  freeChannelsClient.on('error', err => logConsole({ msg: `Redis freeChannelsClient error - ${err}`, type: LogType.Error }));
+  let recover = true;
+  while(watchQueues) {
+    try {
+      if(recover) {
+        for(const channel of await redisClient.smembers(WATCHED_CHANNELS_KEY)) {
+          if(!voicebotList[channel]) await tryChannel(channel, 'recover');
+        }
+        recover = false;
+      }
+
+      // Wait without removing the notification. A crash before the atomic
+      // claim must not leave a nonempty queue with no owner or wakeup.
+      const channelId = await freeChannelsClient.blmove(FREE_CHANNELS_KEY, FREE_CHANNELS_KEY, 'RIGHT', 'RIGHT', 0);
+      if(!channelId) continue;
+      if(cooling.has(channelId)) {
+        await reservation(redisClient, channelId, botId, 'defer');
+        await setTimeout(200); // avoid spinning if only unavailable channels remain
+        continue;
+      }
+      await tryChannel(channelId, 'claim');
+    } catch(err) {
+      // The claim may have succeeded even if Redis lost its response. Never
+      // blindly release another worker's reservation after a transport error.
+      recover = true;
+      logConsole({ msg: `Channel reservation error - ${err}`, type: LogType.Error });
+      await setTimeout(1000);
+    }
+  }
 }
 
 

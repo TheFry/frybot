@@ -87,3 +87,18 @@ downloaded audio with FFmpeg. It exits nonzero on failure and removes its
 temporary files. Use a short public video you have permission to download
 if substituting another ID. A pass on another network doesn't verify the
 worker's egress path.
+
+### Voice worker ownership and recovery
+
+Run only **one worker per Discord application ID**. Restart failed workers
+with the same application ID. A worker recovers its own queued channels and
+can adopt legacy reservations with no owner. It does not assume another
+application is dead: there is no lease or automatic failover for a permanently
+retired application. Recovery covers songs still in Redis, not a track already
+dequeued for playback. Stop old workers before switching reservation protocols.
+
+A worker waits with Redis 6.2+ `BLMOVE` without removing the notification;
+the Lua claim then consumes it and records the owner atomically. Release
+checks that owner, clears it, and requeues late arrivals. Failed connections
+go to the back of the queue, with a five-second cooldown local to that
+worker/channel so other workers and guilds can still make progress.

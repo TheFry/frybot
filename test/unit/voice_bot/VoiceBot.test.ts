@@ -9,18 +9,14 @@ const mockGetSong = jest.fn();
 const mockAddSong = jest.fn().mockResolvedValue([] as never);
 const mockDequeue = jest.fn().mockResolvedValue([] as never);
 const mockDownload = jest.fn();
-const mockLlen = jest.fn().mockResolvedValue(0 as never);
-const mockCheckIfWatched = jest.fn();
-const mockSrem = jest.fn().mockResolvedValue(1 as never);
-const mockRpush = jest.fn().mockResolvedValue(1 as never);
+const mockReservation = jest.fn().mockResolvedValue(0 as never);
+const expectRelease = (action = 'release') => expect(mockReservation).toHaveBeenCalledWith(
+  'frybot:reserved-channels', 'frybot:free-channels', 'discord:channel:ch-1:bot-id',
+  'discord:channel:ch-1:queue', 'discord:channel:ch-1:controls', 'ch-1', 'test-bot-id', action
+);
 
 jest.mock('../../../src/helpers/redis', () => ({
-  redisClient: {
-    srem: mockSrem,
-    llen: mockLlen,
-    checkIfWatched: mockCheckIfWatched,
-    rpush: mockRpush,
-  },
+  redisClient: { channelReservation: mockReservation },
   newClient: jest.fn(),
 }));
 
@@ -339,12 +335,10 @@ describe('VoiceBot', () => {
       bot.readyForEvents = true;
       // getSong returns undefined on a Redis error as well as on timeout.
       mockGetSong.mockResolvedValueOnce(undefined as never);
-      mockLlen.mockResolvedValueOnce(2 as never);
       await bot.playNext(skip);
       await bot.processEvents();
       expect(mockDequeue).not.toHaveBeenCalled();
-      expect(mockSrem).toHaveBeenCalledWith('frybot:reserved-channels', 'ch-1');
-      expect(mockCheckIfWatched).toHaveBeenCalledWith('frybot:reserved-channels', 'frybot:free-channels', 'ch-1');
+      expectRelease();
     });
 
     it('cleans up and releases channel', async () => {
@@ -356,7 +350,7 @@ describe('VoiceBot', () => {
       expect(bot.readyForEvents).toBe(false);
       expect(mockPlayerStop).toHaveBeenCalled();
       expect(mockDequeue).toHaveBeenCalledWith('discord:channel:ch-1:queue', -1);
-      expect(mockSrem).toHaveBeenCalledWith('frybot:reserved-channels', 'ch-1');
+      expectRelease();
       expect(voicebotList['ch-1']).toBeUndefined();
       expect(connectedGuilds['guild-1']).toBeUndefined();
     });
@@ -498,16 +492,14 @@ describe('VoiceBot', () => {
     it('removes from reserved channels', async () => {
       const bot = createBot();
       await bot.releaseChannel();
-      expect(mockSrem).toHaveBeenCalledWith('frybot:reserved-channels', 'ch-1');
-      expect(mockRpush).not.toHaveBeenCalled();
-      expect(mockCheckIfWatched).not.toHaveBeenCalled();
+      expectRelease();
+      expect(mockReservation).toHaveBeenCalledTimes(1);
     });
 
     it('also adds to free channels when markFree=true', async () => {
       const bot = createBot();
       await bot.releaseChannel(true);
-      expect(mockSrem).toHaveBeenCalled();
-      expect(mockRpush).toHaveBeenCalledWith('frybot:free-channels', 'ch-1');
+      expectRelease('error');
     });
   });
 
@@ -652,19 +644,16 @@ describe('VoiceBot', () => {
       expect(mockDownload).toHaveBeenCalled();
       const stopped = bot.stop();
       expect(mockDownload.mock.calls[0][2]).toMatchObject({ aborted: true });
-      expect(mockSrem).not.toHaveBeenCalled();
+      expect(mockReservation).not.toHaveBeenCalled();
       expect(mockDequeue).toHaveBeenCalledWith(bot.redis_queueKey, -1);
-      // A new song arrives while this worker is still reserved.
-      mockLlen.mockResolvedValueOnce(1 as never);
+      // The Lua release operation checks for late arrivals atomically (integration-tested).
       const late = Readable.from(['stopped']);
       resolve(late);
       await Promise.all([playing, stopped]);
       expect(late.destroyed).toBe(true);
       expect(mockPlayerPlay).not.toHaveBeenCalled();
-      expect(mockSrem).toHaveBeenCalledTimes(1);
-      expect(mockLlen).toHaveBeenCalledWith(bot.redis_queueKey);
-      expect(mockSrem.mock.invocationCallOrder[0]).toBeLessThan(mockLlen.mock.invocationCallOrder[0]);
-      expect(mockCheckIfWatched).toHaveBeenCalledWith('frybot:reserved-channels', 'frybot:free-channels', 'ch-1');
+      expect(mockReservation).toHaveBeenCalledTimes(1);
+      expectRelease();
     });
 
     it('serializes skip with the previous download and ignores the cancelled track', async () => {
@@ -768,6 +757,22 @@ describe('VoiceBot', () => {
       })).rejects.toThrow('VoiceBotInitError');
       expect(mockGetSong).not.toHaveBeenCalled();
       expect(mockDownload).not.toHaveBeenCalled();
+    });
+
+    it('discards a stale guild connection and cleans up an unsuccessful join', async () => {
+      const voice = require('@discordjs/voice');
+      const stale = { destroy: jest.fn() };
+      const joining = { destroy: jest.fn(), subscribe: jest.fn() };
+      voice.getVoiceConnection.mockReturnValueOnce(stale);
+      voice.joinVoiceChannel.mockReturnValueOnce(joining);
+      voice.entersState.mockRejectedValueOnce(new Error('join timed out'));
+      await expect(VoiceBot.connect({
+        channelId: 'ch-1', guildId: 'guild-1', voiceAdapter: {} as never,
+      })).rejects.toThrow('join timed out');
+      expect(stale.destroy.mock.invocationCallOrder[0]).toBeLessThan(voice.joinVoiceChannel.mock.invocationCallOrder[0]);
+      expect(voice.joinVoiceChannel).toHaveBeenCalledWith(expect.objectContaining({ channelId: 'ch-1' }));
+      expect(joining.subscribe).not.toHaveBeenCalled();
+      expect(joining.destroy).toHaveBeenCalledTimes(1);
     });
 
     it('connect creates a voice connection and audio player', async () => {
