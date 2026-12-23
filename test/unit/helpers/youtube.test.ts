@@ -59,27 +59,51 @@ describe('youtube unit', () => {
       expect(result[0].id).toBe('v1');
     });
 
-    it('returns all results when count exceeds available items (line 188 branch)', async () => {
-      mockAxiosGet.mockResolvedValue({
-        data: {
-          items: [
-            { snippet: { title: 'Video 1' }, id: { kind: 'youtube#video', videoId: 'v1' } },
-          ],
-          // no nextPageToken — only 1 item available
-        },
-      } as never);
-      // Request 10 but only 1 is available
-      const result = await yt.search('query', 10, 'video', 'key');
-      expect(result).toHaveLength(1);
+    function video(index: number) {
+      return { snippet: { title: `Video ${index}` }, id: { kind: 'youtube#video', videoId: `v${index}` } };
+    }
+
+    it('uses the next page token and returns 51 distinct videos despite a page overlap', async () => {
+      mockAxiosGet
+        .mockResolvedValueOnce({
+          data: { items: Array.from({ length: 50 }, (_, i) => video(i)), nextPageToken: 'second' },
+        } as never)
+        .mockResolvedValueOnce({
+          data: { items: [video(49), video(50), video(51)], nextPageToken: 'third' },
+        } as never);
+
+      const results = await yt.search('query', 51, 'video', 'key');
+
+      expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+      expect(mockAxiosGet).toHaveBeenNthCalledWith(2, expect.stringContaining('/search'), expect.objectContaining({
+        params: expect.objectContaining({ q: 'query', type: 'video', maxResults: 50, pageToken: 'second' }),
+      }));
+      expect(results.map(result => result.id)).toEqual(Array.from({ length: 51 }, (_, i) => `v${i}`));
     });
 
-    it('clamps count to MAX_RESULTS when count exceeds 250 (line 160 branch)', async () => {
-      mockAxiosGet.mockResolvedValue({
-        data: { items: [] },
-      } as never);
-      // count > MAX_RESULTS (250) → should be clamped; no results returned
-      const result = await yt.search('query', 300, 'video', 'key');
-      expect(result).toEqual([]);
+    it('stops when the API omits the next page token', async () => {
+      mockAxiosGet.mockResolvedValue({ data: { items: [video(1)] } } as never);
+      const results = await yt.search('query', 51, 'video', 'key');
+      expect(results).toHaveLength(1);
+      expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops when a token repeats rather than wasting API quota', async () => {
+      mockAxiosGet.mockResolvedValue({ data: { items: [video(1)], nextPageToken: 'stuck' } } as never);
+      const results = await yt.search('query', 250, 'video', 'key');
+      expect(results).toHaveLength(1);
+      expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+    });
+
+    it('caps a large request at 250 results across five pages', async () => {
+      for(let page = 0; page < 5; page++) {
+        mockAxiosGet.mockResolvedValueOnce({
+          data: { items: Array.from({ length: 50 }, (_, i) => video(page * 50 + i)), nextPageToken: `next${page}` },
+        } as never);
+      }
+      const results = await yt.search('query', 300, 'video', 'key');
+      expect(results).toHaveLength(250);
+      expect(mockAxiosGet).toHaveBeenCalledTimes(5);
     });
 
     it('returns playlist id for playlist type results', async () => {

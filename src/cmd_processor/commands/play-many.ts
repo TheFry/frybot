@@ -10,15 +10,13 @@ import { ActionRowBuilder,
   
 import { randomBytes } from 'crypto';
 import * as yt from '../../helpers/youtube';
-import { redisClient } from '../../helpers/redis';
-import { addSong } from '../../helpers/playlist';
-import { FREE_CHANNELS_KEY, WATCHED_CHANNELS_KEY } from '../../helpers/common';
+import { queueSongs } from '../queue-songs';
 import { LogType, logConsole } from '../../helpers/logger';
 
 const DEBUG = process.env['DEBUG'] === '1';
 const YT_TOKEN = process.env['YT_TOKEN'] as string;
 
-async function getModalData(interaction: ChatInputCommandInteraction): Promise<[string [], ModalMessageModalSubmitInteraction | null]> {
+async function getModalData(interaction: ChatInputCommandInteraction) {
   const modalId = await randomBytes(16).toString('hex');
   const linksId = await randomBytes(16).toString('hex');
 
@@ -43,7 +41,7 @@ async function getModalData(interaction: ChatInputCommandInteraction): Promise<[
     submission = await interaction.awaitModalSubmit({ time: 600_000, filter: modalFilter }) as ModalMessageModalSubmitInteraction;
   } catch(err) {
     logConsole({ msg: `${err}`, type: LogType.Error });
-    return [[], null];
+    return null;
   }
   
   await submission.reply('Verifying Links...');
@@ -61,17 +59,14 @@ async function getModalData(interaction: ChatInputCommandInteraction): Promise<[
     return false;
   });
 
-  let reply: string;
-  if(badLinks.length !== 0 && links.length > 0) {
-    reply = (`Invalid Links: \n${badLinks.join('\n')}\nAdding all other songs...`);
-  } else if(links.length === 0) {
-    reply = 'No valid links provided';
-  } else {
-    reply = 'Adding songs...';
+  if(links.length === 0) {
+    await submission.editReply('No valid links provided');
+    return null;
   }
 
-  await submission.editReply(reply);
-  return [links.map(link => new URL(link).searchParams.get('v')) as string [], submission];
+  const ids = links.map(link => new URL(link).searchParams.get('v') as string);
+  const invalid = badLinks.length ? `Invalid Links: ${badLinks.length} skipped.\n` : '';
+  return { ids, submission, invalid };
 }
 
 
@@ -80,28 +75,29 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
   const channelId = member.voice.channelId;
   
   if(!channelId) {
-    await interaction.editReply('You must be in a voice channel to play music!');
+    await interaction.reply('You must be in a voice channel to play music!');
     return;
   }
 
-  const ids = (await getModalData(interaction));
-  if(ids[0].length === 0) return;
-
-  // Throw the guildId in redis with the channel id as a key
-  // Voicebots use this rather than querying discord for it
-  await redisClient?.setnx(`discord:channel:${channelId}:guild-id`, member.guild.id);
-  await redisClient?.checkIfWatched(WATCHED_CHANNELS_KEY, FREE_CHANNELS_KEY, channelId);
-  const videos = (await yt.list(ids[0], 'video', YT_TOKEN)).map(vid => ({ youtubeVideoId: vid.id, youtubeVideoTitle: vid.name, interactionId: interaction.id }));
-  
-  try {
-    await addSong(channelId, videos);
-  } catch(err) {
-    logConsole({ msg: `play-many error channel ${channelId} - ${err}`, type: LogType.Error });
-    if(ids[1]) {
-      ids[1].editReply('Error adding songs');
-    }
+  const data = await getModalData(interaction);
+  if(!data) return;
+  const { ids, submission, invalid } = data;
+  const requested = ids.length; // yt.list consumes the ID array in batches.
+  const videos = await yt.list(ids, 'video', YT_TOKEN);
+  if(videos.length === 0) {
+    await submission.editReply(`${invalid}No videos found. Check the links or try again later.`);
     return;
   }
+
+  const entries = videos.map(vid => ({
+    youtubeVideoId: vid.id,
+    youtubeVideoTitle: vid.name,
+    interactionId: interaction.id
+  }));
+  const { added, warning } = await queueSongs(channelId, member.guild.id, entries);
+  let status = added ? `Queued ${added} of ${requested} songs.` : 'Error adding songs';
+  if(warning) status += ` ${warning}`;
+  await submission.editReply(invalid + status);
 }
 
 const command = new SlashCommandBuilder()

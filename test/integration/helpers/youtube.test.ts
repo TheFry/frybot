@@ -59,6 +59,7 @@ describeIfToken('Youtube Helper Tests', () => {
   it.each(searchCases)('searches for $count $type and returns $count results', async({count, type, query}) => {
     const results = await yt.search(query, count, type as 'video' | 'playlist', YT_TOKEN);
     expect(results.length).toBe(count);
+    expect(new Set(results.map(result => result.id)).size).toBe(count);
     results.forEach(result => {
       expect(result.type).toBe(type);
       expect(result.name).toBeDefined();

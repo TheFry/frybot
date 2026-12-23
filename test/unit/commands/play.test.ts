@@ -46,8 +46,11 @@ describe('play command', () => {
 
     expect(interaction.reply).toHaveBeenCalledWith({ content: 'Searching youtube for test query' });
     expect(yt.search).toHaveBeenCalledWith('test query', 5, 'video', process.env['YT_TOKEN']);
+    expect(btnInteraction.update).toHaveBeenCalledWith({ content: 'Adding Test Song 1 to queue...', components: [] });
+    expect(interaction.editReply).toHaveBeenLastCalledWith({ content: 'Added Test Song 1 to queue', components: [] });
     expect(mockSetnx).toHaveBeenCalledWith('discord:channel:12345:guild-id', '99999');
-    expect(mockCheckIfWatched).toHaveBeenCalled();
+    expect(mockSetnx.mock.invocationCallOrder[0]).toBeLessThan(mockAddSong.mock.invocationCallOrder[0]);
+    expect(mockAddSong.mock.invocationCallOrder[0]).toBeLessThan(mockCheckIfWatched.mock.invocationCallOrder[0]);
     expect(mockAddSong).toHaveBeenCalledWith('12345', [
       expect.objectContaining({
         youtubeVideoId: 'abc123',
@@ -64,15 +67,17 @@ describe('play command', () => {
     expect(mockAddSong).not.toHaveBeenCalled();
   });
 
-  it('handles YouTube search returning null', async () => {
-    yt.search.mockResolvedValueOnce(null as never);
+  it('stops before showing a picker when YouTube returns no results', async () => {
+    yt.search.mockResolvedValueOnce([] as never);
     const mockMsg = createMockMessage();
     const interaction = createMockInteraction({ channelId: '12345', queryString: 'test' });
     (interaction.editReply as ReturnType<typeof jest.fn>).mockResolvedValueOnce(mockMsg as never);
 
     await execute(interaction);
 
-    expect(interaction.editReply).toHaveBeenCalledWith('Failed to query youtube');
+    expect(interaction.editReply).toHaveBeenCalledTimes(1);
+    expect(interaction.editReply).toHaveBeenCalledWith('No YouTube results. Try another search or try again later.');
+    expect(mockMsg.awaitMessageComponent).not.toHaveBeenCalled();
     expect(mockAddSong).not.toHaveBeenCalled();
   });
 
