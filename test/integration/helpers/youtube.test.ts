@@ -1,10 +1,10 @@
 import { describe, expect, it } from '@jest/globals';
 import * as yt from '../../../src/helpers/youtube';
-import { mkdtempSync, rmSync } from 'fs';
+import { createWriteStream, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { execFileSync } from 'child_process';
-import { buffer } from 'stream/consumers';
+import { pipeline } from 'stream/promises';
 
 const YT_TOKEN = process.env['YT_TOKEN'] || '';
 const describeIfToken = YT_TOKEN ? describe : describe.skip;
@@ -86,10 +86,14 @@ mediaTest.each(['file', 'stdout'])('decodes audio from yt-dlp %s output', async 
   const dir = mkdtempSync(join(tmpdir(), 'frybot-'));
   try {
     const stream = await yt.download(downloadId!, mode === 'file' ? join(dir, 'audio') : undefined);
+    // Drain the complete download before decoding a prefix. Otherwise FFmpeg
+    // closes stdin after one second while Node is still writing (EPIPE).
+    const input = join(dir, 'download.bin');
+    await pipeline(stream, createWriteStream(input));
     const pcm = execFileSync('ffmpeg', [
-      '-v', 'error', '-xerror', '-i', 'pipe:0', '-map', '0:a:0', '-t', '1',
+      '-v', 'error', '-xerror', '-i', input, '-map', '0:a:0', '-t', '1',
       '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1',
-    ], { input: await buffer(stream), timeout: 15000 });
+    ], { timeout: 15000 });
     expect(pcm.length).toBeGreaterThan(0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
