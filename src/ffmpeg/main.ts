@@ -1,8 +1,8 @@
-import { CLIP_QUEUE_KEY, ClipJob } from '../helpers/common';
+import { CLIP_QUEUE_KEY } from '../helpers/common';
 import { dequeue } from '../helpers/message_queue';
 import { newClient } from '../helpers/redis';
 import { LogType, logConsole } from '../helpers/logger';
-import { clip, validateClipJob } from './clip';
+import { processClipJob } from './clip';
 
 async function main() {
   const watch = true;
@@ -14,14 +14,8 @@ async function main() {
       continue;
     }
 
-    if(!validateClipJob(res.message)) {
-      logConsole({ msg: `Error dequeueing from clip jobs queue - invalid message object\n${res}`, type: LogType.Error });
-      continue;
-    }
-
     try {
-      const message = res.message as ClipJob;
-      await clip(message);
+      await processClipJob(res?.message);
     } catch(err) {
       logConsole({ msg: `Error clipping message - ${err}`, type: LogType.Error });
     }

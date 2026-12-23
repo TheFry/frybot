@@ -51,6 +51,8 @@ export function createMockInteraction(options: MockInteractionOptions = {}): Cha
     id,
     replied,
     commandName: '',
+    user: { id: 'requester' },
+    inCachedGuild: () => true,
     isChatInputCommand: jest.fn<() => boolean>().mockReturnValue(true),
     isModalSubmit: jest.fn<() => boolean>().mockReturnValue(false),
     reply: jest.fn<() => Promise<MockMessage>>().mockResolvedValue(mockMessage),
@@ -84,6 +86,7 @@ export function createMockButtonInteraction(customId: string, label?: string): B
   const mockMessage = createMockMessage();
   return {
     customId,
+    user: { id: 'requester' },
     component: { label: label || customId } as ButtonComponent,
     update: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
     editReply: jest.fn<() => Promise<MockMessage>>().mockResolvedValue(mockMessage),
@@ -100,6 +103,7 @@ export function createMockModalSubmission(fields: Record<string, string>): Modal
   return {
     id: 'modal-submission-id',
     customId: 'modal-id',
+    user: { id: 'requester' },
     replied: false,
     createdTimestamp: Date.now(),
     isChatInputCommand: jest.fn<() => boolean>().mockReturnValue(false),

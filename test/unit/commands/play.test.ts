@@ -44,6 +44,10 @@ describe('play command', () => {
 
     await execute(interaction);
 
+    const { filter } = mockMsg.awaitMessageComponent.mock.calls[0][0] as { filter: (event: unknown) => boolean };
+    expect(filter({ customId: 'abc123', user: { id: 'other' } })).toBe(false);
+    expect(filter({ customId: 'not-offered', user: interaction.user })).toBe(false);
+    expect(filter(btnInteraction)).toBe(true);
     expect(interaction.reply).toHaveBeenCalledWith({ content: 'Searching youtube for test query' });
     expect(yt.search).toHaveBeenCalledWith('test query', 5, 'video', process.env['YT_TOKEN']);
     expect(btnInteraction.update).toHaveBeenCalledWith({ content: 'Adding Test Song 1 to queue...', components: [] });
@@ -57,6 +61,30 @@ describe('play command', () => {
         youtubeVideoTitle: 'Test Song 1',
       })
     ], false);
+  });
+
+  it.each([null, 'other-channel'])('does not queue if the requester moves to %s before selection', async channelId => {
+    const interaction = createMockInteraction();
+    const message = createMockMessage();
+    message.awaitMessageComponent.mockImplementation(async () => {
+      Object.assign(interaction.member!, { voice: { channelId } });
+      return createMockButtonInteraction('abc123', 'Test Song 1');
+    });
+    jest.mocked(interaction.editReply).mockResolvedValue(message as never);
+    await execute(interaction);
+    expect(interaction.editReply).toHaveBeenLastCalledWith(expect.objectContaining({
+      content: expect.stringContaining('voice channel changed'),
+    }));
+    expect(mockSetnx).not.toHaveBeenCalled();
+    expect(mockAddSong).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-guild interactions without dereferencing a missing member', async () => {
+    const interaction = createMockInteraction();
+    Object.assign(interaction, { member: null, inCachedGuild: () => false });
+    await execute(interaction);
+    expect(interaction.editReply).toHaveBeenCalledWith('You must be in a voice channel to play music!');
+    expect(yt.search).not.toHaveBeenCalled();
   });
 
   it('replies with error when user is not in a voice channel', async () => {

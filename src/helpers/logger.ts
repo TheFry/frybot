@@ -4,7 +4,8 @@ import { DiscordClient } from './common';
 const DEBUG_COLOR = '37';
 const WARN_COLOR = '33';
 const ERR_COLOR = '31';
-const LOG_LEVEL = Number(process.env['LOG_LEVEL']) || 1;
+const level = process.env['LOG_LEVEL']?.trim();
+const LOG_LEVEL = level && /^[0-3]$/.test(level) ? Number(level) : 1;
 
 export enum LogType {
   Error = 1,

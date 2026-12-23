@@ -97,14 +97,10 @@ describe('timeConverter', () => {
     expect(timeConverter('9:59:59')).toEqual({ str: '09:59:59', num: 36000 - 1 });
   });
 
-  it('returns 00:00:00 fallback for non-numeric input', () => {
-    // Non-digit segments must not produce NaN in num (which would be passed to ffmpeg)
-    const fallback = { str: '00:00:00', num: 0 };
-    expect(timeConverter('abc')).toEqual(fallback);
-    expect(timeConverter('00:00:0x')).toEqual(fallback);
-    expect(timeConverter('1:30:xx')).toEqual(fallback);
-    expect(timeConverter('')).toEqual(fallback);
-  });
+  it.each(['abc', '00:00:0x', '1:30:xx', '', '1:2:3:4', '99:60:00', '00:60', '100:00:00', '-1'])(
+    'rejects malformed or out-of-range times: %s', input => {
+      expect(timeConverter(input)).toBeNull();
+    });
 });
 
 
@@ -135,11 +131,11 @@ describe('checkVars', () => {
     expect(() => checkVars()).not.toThrow();
   });
 
-  it('calls usage (does not throw) when vars are missing', () => {
-    delete process.env['DC_TOKEN'];
+  it('fails fast with the names of all missing variables', () => {
+    process.env['DC_TOKEN'] = '  ';
     delete process.env['DC_CLIENT'];
     delete process.env['YT_TOKEN'];
     delete process.env['G_ID'];
-    expect(() => checkVars()).not.toThrow();
+    expect(() => checkVars()).toThrow('Missing required environment variables: DC_TOKEN, DC_CLIENT, YT_TOKEN, G_ID');
   });
 });

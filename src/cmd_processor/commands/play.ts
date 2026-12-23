@@ -4,7 +4,6 @@ import { SlashCommandBuilder,
   ButtonStyle,
   ComponentType,
   ChatInputCommandInteraction,
-  GuildMember, 
   ButtonComponent} from 'discord.js';
 
 import { decode } from 'html-entities';
@@ -16,9 +15,7 @@ const YT_TOKEN = process.env['YT_TOKEN'] as string;
 const MAX_BTN_TEXT = 80;
 const DEBUG = process.env['DEBUG'] === '1';
 
-async function getSelection(interaction: ChatInputCommandInteraction): Promise<Array<string | null>> {
-  const q = interaction.options.getString('query');
-  if(!q) return [null, null];
+async function getSelection(interaction: ChatInputCommandInteraction, q: string): Promise<Array<string | null>> {
   const searchData: yt.YTSearchResult [] = await yt.search(q, 5, 'video', YT_TOKEN);
   if(searchData.length === 0) {
     await interaction.editReply('No YouTube results. Try another search or try again later.');
@@ -41,7 +38,10 @@ async function getSelection(interaction: ChatInputCommandInteraction): Promise<A
   const message = await interaction.editReply({content: 'Pick a song', components: rows });
   let choice;
   try {
-    choice = await message.awaitMessageComponent({ time: 30_000, componentType: ComponentType.Button });
+    choice = await message.awaitMessageComponent({
+      time: 30_000, componentType: ComponentType.Button,
+      filter: button => button.user.id === interaction.user.id && searchData.some(video => video.id === button.customId),
+    });
   } catch {
     await interaction.editReply({ content: 'Timeout waiting for input', components: [] });
     return [null, null];
@@ -54,10 +54,14 @@ async function getSelection(interaction: ChatInputCommandInteraction): Promise<A
 
 
 async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
-  const q = interaction.options.getString('query');
+  const q = interaction.options.getString('query')?.trim();
+  if(!q) {
+    await interaction.reply('Enter a song to search for.');
+    return;
+  }
   const next = interaction.options.getBoolean('next') || false;
-  const member = interaction.member as GuildMember;
-  const channelId = member.voice.channelId;
+  const member = interaction.inCachedGuild() ? interaction.member : null;
+  const channelId = member?.voice.channelId;
   await interaction.reply({ content: `Searching youtube for ${q}` });
   
   if(!channelId) {
@@ -65,9 +69,14 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
     return;
   }
   
-  const [songId, songName] = await getSelection(interaction);
+  const [songId, songName] = await getSelection(interaction, q);
   if(!songId || !songName) return;
   
+  // GuildMember.voice reads the current voice state, not the original snapshot.
+  if(member.voice.channelId !== channelId) {
+    await interaction.editReply({ content: 'Your voice channel changed. Run /play again.', components: [] });
+    return;
+  }
   const entry: PlaylistEntry = {
     youtubeVideoId: songId,
     youtubeVideoTitle: songName,

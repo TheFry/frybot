@@ -1,6 +1,6 @@
 import ffmpeg from 'fluent-ffmpeg';
 import { randomBytes } from 'crypto';
-import { INTERACTION_QUEUE_KEY, ClipJob, MEDIA_DIR } from '../helpers/common';
+import { INTERACTION_QUEUE_KEY, ClipJob, MEDIA_DIR, MAX_CLIP_SECONDS, timeConverter } from '../helpers/common';
 import { enqueue } from '../helpers/message_queue';
 import * as yt from '../helpers/youtube';
 import type { DiscordResponse } from '../helpers/interactions';
@@ -22,6 +22,18 @@ function cleanup(path: string, recursive = false) {
     rmSync(path, { force: true, recursive });
   } catch {
     logConsole({ msg: 'Could not clean up clip files', type: LogType.Error });
+  }
+}
+
+export async function processClipJob(message: unknown) {
+  if(validateClipJob(message)) return clip(message);
+
+  // Jobs queued before a rollout may exceed the new duration limit.
+  const id = (message as Partial<ClipJob> | null)?.interactionId;
+  if(typeof id === 'string' && id) {
+    await respond({ interactionId: id, content: `Invalid clip request. Check the start time and use a duration of at most ${MAX_CLIP_SECONDS} seconds.` });
+  } else {
+    logConsole({ msg: 'Invalid clip job without an interaction ID', type: LogType.Error });
   }
 }
 
@@ -67,5 +79,7 @@ export async function clip(job: ClipJob) {
 
 export function validateClipJob(message: unknown): message is ClipJob {
   const job = message as ClipJob;
-  return !!(job && Number.isFinite(job.duration) && job.duration > 0 && job.interactionId && job.startTime && job.video?.id);
+  return !!(job && Number.isFinite(job.duration) && job.duration > 0 && job.duration <= MAX_CLIP_SECONDS
+    && job.interactionId && typeof job.startTime === 'string' && timeConverter(job.startTime)?.str === job.startTime
+    && job.video?.id);
 }

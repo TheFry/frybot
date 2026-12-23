@@ -140,6 +140,7 @@ async function request(url: string, params: unknown): Promise<SearchListResponse
   let res;
   try {
     res = await axios.get(url, {
+      timeout: 10_000,
       headers: { 'Content-Type': 'application/json' },
       params
     });
