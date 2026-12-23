@@ -5,6 +5,7 @@ import {
   AudioResource,
   createAudioPlayer, 
   createAudioResource,
+  StreamType,
   NoSubscriberBehavior,
   AudioPlayerStatus,
   getVoiceConnection,
@@ -24,8 +25,7 @@ import { List } from '../helpers/list';
 import { ChannelEvent } from '../helpers/common';
 import { LogType, logConsole } from '../helpers/logger';
 import { Readable } from 'stream';
-
-const VOICE_VOLUME = 0.15;
+import { encodePlayback } from './encode';
 
 
 interface AudioResources {
@@ -271,13 +271,15 @@ export class VoiceBot {
         continue;
       }
 
-      this.audioResources.readStream = stream;
       try {
-        const resource = createAudioResource(stream, { inlineVolume: true });
-        resource.volume?.setVolume(VOICE_VOLUME);
+        const encoded = encodePlayback(stream);
+        this.audioResources.readStream = encoded;
+        const resource = createAudioResource(encoded, { inputType: StreamType.OggOpus });
         this.audioResources.discordResource = resource;
         this.audioResources.player.play(resource);
       } catch(err) {
+        this.audioResources.readStream?.destroy();
+        stream.destroy();
         await addSong(this.channelId, [entry], true);
         throw err;
       }

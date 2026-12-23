@@ -51,7 +51,9 @@ const mockPlayerPlay = jest.fn();
 const mockPlayerRemoveAllListeners = jest.fn();
 const mockPlayerOn = jest.fn();
 
+jest.mock('../../../src/voice_bot/encode', () => ({ encodePlayback: (stream: Readable) => stream }));
 jest.mock('@discordjs/voice', () => ({
+  StreamType: { OggOpus: 'ogg/opus' },
   createAudioPlayer: jest.fn().mockReturnValue({
     stop: mockPlayerStop,
     pause: mockPlayerPause,
@@ -211,6 +213,18 @@ describe('VoiceBot', () => {
       expect(bot.nowPlaying).toEqual(testEntry);
     });
 
+    it('closes the encoder when Discord rejects a resource', async () => {
+      const bot = createBot();
+      const source = Readable.from(['audio']);
+      mockGetSong.mockResolvedValueOnce(testEntry as never);
+      mockDownload.mockResolvedValueOnce(source as never);
+      const { createAudioResource } = require('@discordjs/voice');
+      createAudioResource.mockImplementationOnce(() => { throw new Error('invalid resource'); });
+      await expect(bot.playNext()).rejects.toThrow('invalid resource');
+      expect(source.destroyed).toBe(true);
+      expect(mockPlayerPlay).not.toHaveBeenCalled();
+    });
+
     it('skips three failed attempts and plays only the next fresh stream', async () => {
       const bot = createBot();
       const previous = Readable.from(['old']);
@@ -232,7 +246,7 @@ describe('VoiceBot', () => {
       expect(previous.destroyed).toBe(true);
       const { createAudioResource } = require('@discordjs/voice');
       expect(createAudioResource).toHaveBeenCalledTimes(1);
-      expect(createAudioResource).toHaveBeenCalledWith(next, { inlineVolume: true });
+      expect(createAudioResource).toHaveBeenCalledWith(next, { inputType: 'ogg/opus' });
       expect(mockPlayerPlay).toHaveBeenCalledTimes(1);
       expect(bot.nowPlaying).toBe(good);
       expect(bot.lastPlayed?.youtubeVideoId).toBe('old');
