@@ -3,6 +3,8 @@ import { Readable } from 'stream';
 import { PlaylistEntry } from '../../../src/helpers/playlist';
 import { ChannelEvent } from '../../../src/helpers/common';
 
+const mockDelay = jest.fn().mockResolvedValue(undefined as never);
+jest.mock('node:timers/promises', () => ({ setTimeout: mockDelay }));
 const mockGetSong = jest.fn();
 const mockAddSong = jest.fn().mockResolvedValue([] as never);
 const mockDequeue = jest.fn().mockResolvedValue([] as never);
@@ -219,13 +221,14 @@ describe('VoiceBot', () => {
       mockGetSong.mockResolvedValueOnce(testEntry as never).mockResolvedValueOnce(good as never)
         .mockResolvedValue(undefined as never);
       mockDownload.mockImplementation(async id => {
-        if(id !== 'next') throw new Error('403');
+        if(id !== 'next') throw Object.assign(new Error('timeout'), { retryable: true });
         return next;
       });
 
       await bot.playNext();
 
       expect(mockDownload.mock.calls.map(([id]) => id)).toEqual(['abc123', 'abc123', 'abc123', 'next']);
+      expect(mockDelay.mock.calls.map(([ms]) => ms)).toEqual([500, 1000]);
       expect(previous.destroyed).toBe(true);
       const { createAudioResource } = require('@discordjs/voice');
       expect(createAudioResource).toHaveBeenCalledTimes(1);
@@ -235,10 +238,38 @@ describe('VoiceBot', () => {
       expect(bot.lastPlayed?.youtubeVideoId).toBe('old');
     });
 
+    it.each([403, 429])('does not retry HTTP %i and advances to the next track', async status => {
+      const bot = createBot();
+      const next = { ...testEntry, youtubeVideoId: 'next' };
+      mockGetSong.mockResolvedValueOnce(testEntry as never).mockResolvedValueOnce(next as never);
+      const err = Object.assign(new Error(String(status)), { retryable: false, rateLimited: status === 429 });
+      mockDownload.mockRejectedValueOnce(err as never).mockResolvedValueOnce(Readable.from(['audio']) as never);
+      await bot.playNext();
+      expect(mockDownload.mock.calls.map(([id]) => id)).toEqual(['abc123', 'next']);
+      expect(mockDelay.mock.calls.map(([ms]) => ms)).toEqual(status === 429 ? [60000] : []);
+      expect(bot.nowPlaying).toBe(next);
+    });
+
+    it('cancels backoff on stop without downloading another song', async () => {
+      const bot = createBot();
+      mockGetSong.mockResolvedValueOnce(testEntry as never);
+      mockDownload.mockRejectedValueOnce(new Error('timeout') as never);
+      mockDelay.mockImplementationOnce((_ms, _value, options) => new Promise((_, reject) => {
+        (options as { signal: AbortSignal }).signal.addEventListener('abort', () => reject(new Error('aborted')));
+      }));
+      const playing = bot.playNext();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(mockDelay).toHaveBeenCalledTimes(1);
+      await bot.stop();
+      await playing;
+      expect(mockDownload).toHaveBeenCalledTimes(1);
+      expect(mockPlayerPlay).not.toHaveBeenCalled();
+    });
+
     it('schedules shutdown after the last song fails, without reusing a resource', async () => {
       const bot = createBot();
       mockGetSong.mockResolvedValueOnce(testEntry as never).mockResolvedValue(undefined as never);
-      mockDownload.mockRejectedValue(new Error('403') as never);
+      mockDownload.mockRejectedValue(new Error('legacy error') as never);
       await bot.playNext();
       expect(mockDownload).toHaveBeenCalledTimes(3);
       expect(mockPlayerPlay).not.toHaveBeenCalled();

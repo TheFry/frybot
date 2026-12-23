@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { 
   AudioPlayer,
   AudioResource,
@@ -242,6 +243,17 @@ export class VoiceBot {
           break;
         } catch(err) {
           logConsole({ msg: `${err}`, type: LogType.Error });
+          // Classified failures come from the downloader. Preserve the retry
+          // limit for legacy errors, but never replay a known rejection.
+          const rateLimited = err instanceof Error && 'rateLimited' in err && err.rateLimited;
+          const permanent = err instanceof Error && 'retryable' in err && err.retryable === false;
+          if(rateLimited || (!permanent && attempt < 2)) {
+            const waitMs = rateLimited ? 60_000 : 500 * 2 ** attempt;
+            await delay(waitMs, undefined, { signal }).catch(error => {
+              if(!signal.aborted) throw error;
+            });
+          }
+          if(permanent || rateLimited) break;
         }
       }
       this.downloading = undefined;
