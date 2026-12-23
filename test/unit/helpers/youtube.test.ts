@@ -195,13 +195,21 @@ describe('youtube unit', () => {
       expect(await buffer(stream)).toEqual(Buffer.from('audio'));
     });
 
-    it('captures stderr data (line 269 branch)', async () => {
+    it('propagates an unreadable stdout pipe', async () => {
       const proc = makeProcess();
       mockSpawn.mockReturnValue(proc);
+      const result = buffer(await yt.download('v1'));
+      proc.stdout.destroy(new Error('broken pipe'));
+      await expect(result).rejects.toThrow('broken pipe');
+    });
 
-      await yt.download('v1');
-      // Emit data on stderr — should not throw and should be captured
-      expect(() => proc.stderr.emit('data', Buffer.from('yt-dlp warning'))).not.toThrow();
+    it('identifies a challenge failure separately from a media 403', async () => {
+      const proc = makeProcess();
+      mockSpawn.mockReturnValue(proc);
+      const result = buffer(await yt.download('v1'));
+      proc.stderr.emit('data', Buffer.from('JavaScript runtime missing'));
+      proc.emit('close', 1);
+      await expect(result).rejects.toThrow(/challenge failed.*Node.*yt-dlp-ejs/);
     });
 
     it('throws when spawn returns process with null stdout (line 274 branch)', async () => {
