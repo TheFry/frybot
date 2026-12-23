@@ -83,10 +83,12 @@ describeIfToken('Youtube Helper Tests', () => {
 // accessible test video so an ordinary CI run never contacts YouTube.
 const downloadId = process.env['YT_DOWNLOAD_TEST_ID'];
 const mediaTest = downloadId ? it : it.skip;
-mediaTest.each(['file', 'stdout'])('decodes audio from yt-dlp %s output', async mode => {
+mediaTest.each(['file', 'stdout', 'playback'])('decodes audio from yt-dlp %s output', async mode => {
   const dir = mkdtempSync(join(tmpdir(), 'frybot-'));
   try {
-    const stream = await yt.download(downloadId!, mode === 'file' ? join(dir, 'audio') : undefined);
+    const stream = mode === 'playback'
+      ? await yt.downloadPlayback(downloadId!, '123')
+      : await yt.download(downloadId!, mode === 'file' ? join(dir, 'audio') : undefined);
     // Drain the complete download before decoding a prefix. Otherwise FFmpeg
     // closes stdin after one second while Node is still writing (EPIPE).
     const input = join(dir, 'download.bin');
