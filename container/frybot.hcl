@@ -1,15 +1,14 @@
+variable "image" {
+  type    = string
+  default = "docker-reg.service.consul:5000/frybot:prod"
+}
+
 job "frybot" {
   datacenters = ["local"]
   type = "service"
 
   group "frybot" {
     count = 1
-
-    network {
-      dns {
-        servers = [""]
-      }
-    }
 
     restart {
       attempts = 3
@@ -19,7 +18,8 @@ job "frybot" {
       driver = "docker"
 
       config {
-        image = "docker-reg.service.consul:5000/frybot"
+        image = var.image
+        force_pull = true
         args = [ "built/cmd_processor/main.js" ]
       }
 
@@ -61,7 +61,8 @@ job "frybot" {
       driver = "docker"
 
       config {
-        image = "docker-reg.service.consul:5000/frybot"
+        image = var.image
+        force_pull = true
         args = [ "built/voice_bot/main.js" ]
       }
 
@@ -72,7 +73,7 @@ job "frybot" {
 
       resources {
         cpu = "500"
-        memory = "128"
+        memory = 512
       }
 
       vault {
@@ -93,7 +94,8 @@ job "frybot" {
       driver = "docker"
 
       config {
-        image = "docker-reg.service.consul:5000/frybot"
+        image = var.image
+        force_pull = true
         args = [ "built/voice_bot/main.js" ]
       }
 
@@ -104,7 +106,7 @@ job "frybot" {
 
       resources {
         cpu = "500"
-        memory = "128"
+        memory = 512
       }
 
       vault {
@@ -125,7 +127,8 @@ job "frybot" {
       driver = "docker"
 
       config {
-        image = "docker-reg.service.consul:5000/frybot"
+        image = var.image
+        force_pull = true
         args = [ "built/voice_bot/main.js" ]
       }
 
@@ -136,7 +139,7 @@ job "frybot" {
 
       resources {
         cpu = "500"
-        memory = "128"
+        memory = 512
       }
 
       vault {
@@ -157,7 +160,8 @@ job "frybot" {
       driver = "docker"
 
       config {
-        image = "docker-reg.service.consul:5000/frybot"
+        image = var.image
+        force_pull = true
         args = [ "built/ffmpeg/main.js" ]
       }
 
@@ -185,4 +189,4 @@ job "frybot" {
     }
   }
 
-}                                                                                                                                                                                                                                
+}
