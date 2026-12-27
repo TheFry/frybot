@@ -7,7 +7,7 @@ afterEach(() => { jest.useRealTimers(); });
 
 it('rejects a second owner, renews the current lease and releases conditionally', async () => {
   const set = jest.fn(async () => 'OK').mockResolvedValueOnce('');
-  const run = jest.fn(async () => 1);
+  const run = jest.fn<(...args: unknown[]) => Promise<number>>(async () => 1);
   const client = { set, eval: run } as unknown as Redis;
   const lost = jest.fn();
   await expect(acquireLease(client, 0, lost)).rejects.toThrow('unavailable');

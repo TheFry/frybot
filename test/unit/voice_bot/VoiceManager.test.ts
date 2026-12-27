@@ -6,7 +6,7 @@ import { VoiceManager } from '../../../src/voice_bot/VoiceManager';
 
 const mockSessions: FakeSession[] = [];
 const mockConnections: FakeConnection[] = [];
-const mockJoin = jest.fn(() => new FakeConnection());
+const mockJoin = jest.fn<(opts: {group:string}) => FakeConnection>(() => new FakeConnection());
 const mockReady = jest.fn<() => Promise<void>>();
 const mockActive = jest.fn<() => Promise<{guildId:string;channelId:string}[]>>();
 const mockRead = jest.fn(async () => ({ revision: 'r' }));
@@ -27,7 +27,7 @@ class FakeConnection extends EventEmitter {
 }
 jest.mock('@discordjs/voice', () => ({
   createAudioPlayer: () => ({}), NoSubscriberBehavior: { Pause: 'pause' },
-  joinVoiceChannel: (...args: []) => mockJoin(...args),
+  joinVoiceChannel: (...args: [{group:string}]) => mockJoin(...args),
   entersState: () => mockReady(), VoiceConnectionStatus: { Ready: 'ready', Destroyed: 'destroyed', Disconnected: 'disconnected' }
 }));
 jest.mock('../../../src/voice_bot/PlaybackSession', () => ({
@@ -57,7 +57,7 @@ beforeEach(() => {
 it('allocates three independent groups in one guild, reuses accounts across guilds and reclaims stopped slots', async () => {
   const manager = make();
   for(const channelId of ['1','2','3']) await manager.handle({ ...play, channelId });
-  expect(mockJoin.mock.calls.map(call => (call as unknown as [{group:string}])[0].group)).toEqual(['1','2','3']);
+  expect(mockJoin.mock.calls.map(call => call[0].group)).toEqual(['1','2','3']);
   expect(await manager.handle({ ...play, channelId: '4' })).toMatch(/No voice bot/);
   await manager.handle({ ...play, channelId: '5', guildId: 'b' });
   expect(mockConnections[3].subscribe).toHaveBeenCalled();
