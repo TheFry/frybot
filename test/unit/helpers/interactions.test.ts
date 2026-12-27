@@ -175,7 +175,7 @@ it('rejects malformed attachments and ignores expired interactions', async () =>
 it('reports an outstanding clip timeout but leaves completed interactions alone', async () => {
   jest.useFakeTimers();
   try {
-    const editReply = jest.fn(async () => {});
+    const editReply = jest.fn<(payload: string) => Promise<void>>(async () => {});
     for(const id of ['timeout', 'done']) {
       await addInteraction({ id, createdTimestamp: Date.now(), isModalSubmit: () => true, editReply } as unknown as BaseInteraction, true);
     }
