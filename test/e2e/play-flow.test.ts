@@ -16,7 +16,7 @@ const { execute } = require('../../src/cmd_processor/commands/play') as {
 };
 
 const controller = new AbortController();
-const repo = new PlaylistRepository(mockClient, 'channel');
+const repo = new PlaylistRepository(mockClient, 'channel', 'guild');
 let worker: Promise<void>;
 beforeAll(() => {
   process.env.VOICE_PARTITIONS = '1';

@@ -23,7 +23,7 @@ afterEach(async () => {
 });
 
 it('reclaims applied but unacknowledged work before new work, without advancing twice', async () => {
-  const repo = new PlaylistRepository(client, 'channel');
+  const repo = new PlaylistRepository(client, 'channel', 'guild');
   const tracks = ['A', 'B', 'C'].map(id => ({ id, title: id, audio: { type: 'youtube' as const, videoId: id } }));
   await repo.apply('seed', 'initial', { action: 'append', tracks });
   const first = sendCommand(client, cmd);
