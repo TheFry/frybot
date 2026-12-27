@@ -1,82 +1,67 @@
-import { execFileSync } from 'child_process';
-import { createReadStream, mkdtempSync, readdirSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
-import { BaseInteraction } from 'discord.js';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createReadStream, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BaseInteraction } from 'discord.js';
 import * as common from '../../src/helpers/common';
 import * as yt from '../../src/helpers/youtube';
-import { clip } from '../../src/ffmpeg/clip';
-import { deliverResponse, interactions } from '../../src/helpers/interactions';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { Redis } from 'ioredis';
-import { newClient } from '../../src/helpers/redis';
-import { dequeue, enqueue } from '../../src/helpers/message_queue';
-import { CLIP_QUEUE_KEY, INTERACTION_QUEUE_KEY, ClipJob } from '../../src/helpers/common';
-import { DiscordResponse } from '../../src/helpers/interactions';
+import { processClipJob } from '../../src/ffmpeg/clip';
+import { deliverResponse, interactions, INTERACTION_TIMEOUT } from '../../src/helpers/interactions';
+import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
+import Redis from 'ioredis';
+import { ClipStreams, enqueueClip } from '../../src/storage/ClipStreams';
 
-const REDIS_URL = process.env['REDIS_URL'] || 'redis://localhost:6379';
+const url = process.env['VALKEY_URL'] || process.env['REDIS_URL'] || 'redis://localhost:6379';
+const job: common.ClipJob = {
+  video: { name: 'Test Video', id: 'abc12345678', type: 'video' },
+  startTime: '00:00:01', duration: 1, interactionId: 'test-interaction',
+};
 
-// Use test-prefixed keys to avoid interference with live production processes
-// (production ffmpeg/cmd_processor consume the real queues via BRPOP)
-const TEST_CLIP_KEY = `test:${CLIP_QUEUE_KEY}`;
-const TEST_INTERACTION_KEY = `test:${INTERACTION_QUEUE_KEY}`;
-
-describe('E2E: Clip flow', () => {
+describe('E2E: Clip streams', () => {
   let client: Redis;
-
-  beforeAll(async () => {
-    client = await newClient(REDIS_URL);
+  const jobs = 'clips:jobs';
+  const responses = 'clips:responses';
+  const ids = [job.interactionId, 'a', 'b', 'c'];
+  beforeAll(() => {
+    client = new Redis(url, { keyPrefix: 'frybot:v2:test:' + randomUUID() + ':' });
   });
-
-  beforeEach(async () => {
-    await dequeue(TEST_CLIP_KEY, -1);
-    await dequeue(TEST_INTERACTION_KEY, -1);
+  afterEach(async () => {
+    await client.del(jobs, responses, ...ids.map(id => 'clips:seen:' + id));
   });
+  afterAll(() => client.disconnect());
 
-  afterAll(async () => {
-    await dequeue(TEST_CLIP_KEY, -1);
-    await dequeue(TEST_INTERACTION_KEY, -1);
-    client.disconnect();
-  });
-
-  it('trims real audio, queues the response and removes the delivered file', async () => {
+  it('trims real audio, retries Discord delivery, then removes the delivered file', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'frybot-e2e-'));
-    const id = 'test-interaction';
+    const id = job.interactionId;
     try {
       jest.replaceProperty(common, 'MEDIA_DIR', dir as typeof common.MEDIA_DIR);
-      jest.replaceProperty(common, 'INTERACTION_QUEUE_KEY', TEST_INTERACTION_KEY as typeof common.INTERACTION_QUEUE_KEY);
       jest.spyOn(yt, 'download').mockImplementation(async (_id, path) => {
         const file = path + '.mp3';
         execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=4', file]);
         return createReadStream(file);
       });
-      const job: ClipJob = {
-        video: { name: 'Test Video', id: 'abc123', type: 'video' },
-        startTime: '00:00:01', duration: 1, interactionId: id,
-      };
-      const [queued] = await enqueue(TEST_CLIP_KEY, [job]);
-      expect(queued.status?.jsonSet).toBe('OK');
-      expect(queued.status?.listPush).toBeGreaterThan(0);
-      const [item] = await dequeue(TEST_CLIP_KEY, 1);
-      expect(item.message).toEqual(job);
-      await clip(item.message as ClipJob);
-      const [response] = await dequeue(TEST_INTERACTION_KEY, 1);
-      expect(response.error).toBeUndefined();
-      const message = response.message as DiscordResponse;
-      expect(message.interactionId).toBe(id);
-      expect(message.content).toBe('Here is your file');
-      expect(message.files).toHaveLength(1);
-      const editReply = jest.fn(async ({ files }: { files: string[] }) => {
+      await enqueueClip(job, Date.now(), client);
+      await new ClipStreams(client, 'jobs').poll(processClipJob);
+      expect(await client.xlen(jobs)).toBe(0);
+      expect(await client.xlen(responses)).toBe(1);
+      const editReply = jest.fn(async ({ files }: {files: {attachment: Buffer}[]}) => {
         const pcm = execFileSync('ffmpeg', [
-          '-v', 'error', '-xerror', '-i', files[0], '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1',
-        ]);
+          '-v', 'error', '-xerror', '-i', 'pipe:0', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1',
+        ], { input: files[0].attachment });
         // One second of 8 kHz mono 16-bit PCM, allowing MP3 frame padding.
         expect(pcm.length).toBeGreaterThan(15000);
         expect(pcm.length).toBeLessThan(17000);
-      });
+      }).mockRejectedValueOnce(new Error('transient Discord failure'));
       interactions[id] = { isChatInputCommand: () => false, isModalSubmit: () => true, editReply } as unknown as BaseInteraction;
-      await deliverResponse(message);
-      expect(editReply).toHaveBeenCalledTimes(1);
+      const replies = new ClipStreams(client, 'responses', 0);
+      await replies.poll(deliverResponse);
+      expect(readdirSync(dir)).toHaveLength(1);
+      expect(await client.xlen(responses)).toBe(1);
+      await replies.poll(deliverResponse);
+      expect(editReply).toHaveBeenCalledTimes(2);
+      expect(editReply).toHaveBeenLastCalledWith(expect.objectContaining({ content: 'Here is your file' }));
+      expect(await client.xlen(responses)).toBe(0);
       expect(readdirSync(dir)).toEqual([]);
     } finally {
       delete interactions[id];
@@ -85,27 +70,47 @@ describe('E2E: Clip flow', () => {
     }
   }, 15000);
 
-  it('enqueues multiple clip jobs and dequeues them in order', async () => {
-    const jobs: ClipJob[] = [
-      { video: { name: 'Video 1', id: 'v1', type: 'video' }, startTime: '00:00:00', duration: 5, interactionId: 'i1' },
-      { video: { name: 'Video 2', id: 'v2', type: 'video' }, startTime: '00:01:00', duration: 10, interactionId: 'i2' },
-      { video: { name: 'Video 3', id: 'v3', type: 'video' }, startTime: '00:02:00', duration: 15, interactionId: 'i3' },
-    ];
-
-    for (const job of jobs) {
-      await enqueue(TEST_CLIP_KEY, [job]);
+  it('preserves FIFO order, suppresses duplicate submissions and drops expired jobs', async () => {
+    for(const interactionId of ['a', 'b', 'a', 'c']) {
+      await enqueueClip({ ...job, interactionId }, Date.now(), client);
     }
-
-    const dequeued = await dequeue(TEST_CLIP_KEY, 3);
-    expect(dequeued).toHaveLength(3);
-    expect((dequeued[0].message as ClipJob).video.id).toBe('v1');
-    expect((dequeued[1].message as ClipJob).video.id).toBe('v2');
-    expect((dequeued[2].message as ClipJob).video.id).toBe('v3');
+    await enqueueClip(job, Date.now() - INTERACTION_TIMEOUT, client);
+    const stream = new ClipStreams(client, 'jobs');
+    const received: string[] = [];
+    const take = async (body: unknown) => { received.push((body as common.ClipJob).interactionId); };
+    expect(await client.pttl(jobs)).toBeGreaterThan(0);
+    expect(await client.pttl('clips:seen:a')).toBeGreaterThan(0);
+    for(let i = 0; i < 4; i++) expect(await stream.poll(take)).toBe(true);
+    await enqueueClip({ ...job, interactionId: 'a' }, Date.now(), client);
+    expect(await stream.poll(take)).toBe(false);
+    expect(received).toEqual(['a', 'b', 'c']);
   });
 
-  it('verifies production clip queue key constant is correct', () => {
-    // Ensure the constant matches the expected production key so changes are caught
-    expect(CLIP_QUEUE_KEY).toBe('frybot:clip-jobs-queue');
-    expect(INTERACTION_QUEUE_KEY).toBe('frybot:interaction-queue');
+  it('fences a slow worker when a replacement claims and finishes its job', async () => {
+    await enqueueClip(job, Date.now(), client);
+    const first = new ClipStreams(client, 'jobs');
+    const replacement = new ClipStreams(client, 'jobs', 0);
+    await first.poll(async () => {
+      await replacement.poll(async () => ({ interactionId: job.interactionId, content: 'winner' }));
+      return { interactionId: job.interactionId, content: 'stale' };
+    });
+    expect(await client.xlen(responses)).toBe(1);
+    expect((await client.xrange(responses, '-', '+'))[0][1][1]).toContain('winner');
+    expect((await client.xpending(jobs, 'workers'))[0]).toBe(0);
+  });
+
+  it('leaves the job pending on failed publication and bounds abandoned retries', async () => {
+    await enqueueClip(job, Date.now(), client);
+    const stream = new ClipStreams(client, 'jobs', 0);
+    await client.set(responses, 'wrong type');
+    await expect(stream.poll(async () => ({ interactionId: job.interactionId, content: 'ready' }))).rejects.toThrow('WRONGTYPE');
+    expect((await client.xpending(jobs, 'workers'))[0]).toBe(1);
+    const fail = jest.fn(async (_body: unknown, _last: boolean) => { throw new Error('offline'); });
+    await stream.poll(fail);
+    await stream.poll(fail);
+    expect(fail).toHaveBeenCalledTimes(2);
+    expect(fail).toHaveBeenLastCalledWith(job, true);
+    expect(await client.xlen(jobs)).toBe(0);
+    expect((await client.xpending(jobs, 'workers'))[0]).toBe(0);
   });
 });

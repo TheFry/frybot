@@ -1,0 +1,11 @@
+**
+!package.json
+!package-lock.json
+!tsconfig.json
+!redis_scripts/
+!redis_scripts/**
+!src/
+!src/**
+!container/
+container/**
+!container/smoke.cjs

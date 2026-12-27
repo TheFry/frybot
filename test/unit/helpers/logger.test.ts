@@ -18,6 +18,13 @@ describe('logConsole', () => {
     jest.resetModules();
   });
 
+  it('respects LOG_LEVEL=0 for errors', () => {
+    process.env['LOG_LEVEL'] = '0';
+    const { logConsole, LogType } = require('../../../src/helpers/logger');
+    logConsole({ msg: 'test error', type: LogType.Error });
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
   it('logs errors when LOG_LEVEL >= 1', () => {
     process.env['LOG_LEVEL'] = '1';
      

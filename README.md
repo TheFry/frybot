@@ -1,60 +1,69 @@
 # frybot
 
-A distributed discord music bot system
+A Discord music and clipping service with a central command processor, grouped voice clients and Valkey.
 
 ## Why would you need multiple bots?
 
-Discord limits a user to one voice channel connection at a time. Bots are just users, so they're subjected to this restriction, which means they're limited to playing music in one channel at a time. However, because bots are added to each guild as a unique user, a single bot client can play music in 1 channel at a time per guild. 
+One Discord bot **account** can join one voice channel per guild at a time. It can play in several guilds at once, but playing in three channels in the same guild requires three bot accounts. Joining another channel in that guild [moves the existing connection](https://docs.discord.com/developers/topics/voice-connections).
 
-We can get around this limitation by using multiple bots. For example, if we have 3 voice bots in the system, then we can play music in 3 channels at a time per guild. Voice bots coordinate via redis to reserve channels automatically, so adding more bots to the system is as simple as spinning up another docker container and connecting it up to redis. This also allows us to distribute bots across multiple servers using some sort of container orchestrator (Nomad or Kubernetes for example). 
+A bot account is not the same as a worker **process**. The voice manager runs multiple Discord clients in one process, one per account. Use a distinct [voice connection group](https://discordjs.dev/docs/packages/voice/main/JoinVoiceChannelOptions%3AInterface) per account for both joining and looking up connections. Groups keep the clients separate inside the process; they do not change Discord's per-account limit.
+
+## Valkey development and cutover
+
+Use stock Valkey (tested with 9.2.2); the JSON module is not required.
+Set `VALKEY_URL` using a `redis://` or `rediss://` URL for ioredis.
+`REDIS_URL` is a fallback for existing configuration, not a data migration.
+Use a **disposable** instance for integration tests:
+
+```sh
+VALKEY_URL=redis://127.0.0.1:6379 npm test -- --runInBand --selectProjects integration e2e
+```
+
+All processes must switch together. Keys and playback notifications use a
+new `frybot:v2:` namespace. Drain existing playlists and clip jobs first;
+this version neither imports nor deletes old data. Do not run both versions
+against the same Discord accounts.
 
 ## Architecture
 
-Frybot is a discord bot system primarily used to play music (stay tuned for new features). The system is composed of a group of individual discord bots working together to provide music in multiple channels at the same time. 
+```text
+Discord commands → interaction processor → Valkey command stream → voice manager
+                             │                                      │
+                             │                               playback sessions
+                             │                                      │
+                             │                              AudioProvider → FFmpeg → Discord
+                             ↓
+                      clip job stream → clip worker → response stream
+                             ↑                              │
+                             └──── interaction processor ←──┘
+```
 
-<p style="text-align: center">
-  <img src="doc/img/architecture.png"
-     alt="Markdown Monster icon"
-     style="text-align: center; margin: 10px;" />
-</p>
+The processor handles Discord interactions and sends commands with stable
+interaction IDs. A manager handles one ordered stream partition. It applies
+changes before acknowledging, reads pending commands first, and rejects
+expired requests. A timeout is not confirmation of failure; check playback
+before issuing another skip. Each playlist stores complete track descriptions
+and the current item, not audio bytes. A restarted manager restarts the
+current track from the beginning, not the previous playback position.
 
-### Interaction Processor
+Each guild may use each available voice identity once. A channel has one
+session; a short mutex serializes transitions, not downloads. A revision
+check and expiring operation receipts protect retries. A separate generation
+distinguishes attempts even when replaying the same track. Playback retries
+transient errors but skips permanent failures. The YouTube provider supplies
+source audio to FFmpeg for 15% volume Ogg Opus playback.
 
-The interaction processor handles all user interaction. It waits for ChatInputCommand interactions, processes user input, and adds any jobs to the appropriate queue in redis for future processing. The processor also internally stores all interactions for 15 minutes (this is a discord limit). It watches redis for any responses from other bots and uses the stored interactions to forward the response to discord.   
+- `/play`, `/play-many`: append or insert next; batches commit atomically
+  (up to 100 songs, 64 KiB command and 1,000 pending songs).
+- `/pause`, `/unpause`, `/skip`, `/replay`, `/stop`: operate on the
+  requester's voice channel. Stop clears the current item and pending list.
+- `/clip`: produce a bounded MP3 attachment in a separate worker. Valkey
+  Streams provide retry and reclaim, not exactly-once external delivery.
+  Keep one interaction processor: live Discord interactions are in RAM,
+  and outstanding replies cannot be delivered after its restart.
 
-#### List of commands:
-
-- `/play` - Adds a song to the channel's queue for voicebots to process.
-- `/play-many` - Adds a list of youtube links to the channel's queue for voicebots to process.
-- `/stop` - Sends a signal to redis which triggers the voicebot to stop and delete the queue.
-- `/pause` - Sends a signal to redis which pauses the voicebot.
-- `/unpause` - Sends a signal to redis which unpauses the voicebot.
-- `/skip` - Sends a signal to redis which triggers the voicebot to skip to the next song.
-- `/replay` - Sends a signal to redis which triggers the voicebot to either replay the current song when it is complete or replay the last played song if nothing is playing.
-- `/clip` - Clip a youtube video and return the audio. Useful for creating soundboard entries.
-
-### Voice Bots
-
-Voice bots watch redis for discord channels that have an active queue but no voice bot playing music. This type of channel will be referred to as an ***open channel***. Bots use redis to coordinate the reservation of open channels amongst themselves. A channel that has an active voice connection is called a ***reserved channel***. Only one bot connects to a channel at a time.
-
-Each bot can reserve multiple channels (as long as they're in separate guilds - [See here](#why-would-you-need-multiple-bots)), and will watch those channels for queued music. If there is a song in the queue, the bot will download the required audio data and stream it to discord. This is currently done using youtube, but the aim is to make this modular enough to switch youtube out with whatever media provider a user wants. Bots will clean up audio resources if a queue has been empty for a configurable amount of time.
-
-Voice bots are subscribed to stop and skip command events, so redis will trigger a function in the voice bot to handle this when the command is sent to the interaction processor. 
-
-### FFMPEG Processor
-
-This component is used for the `/clip` command to process video data. Having it as a separate component allows us to offload CPU intensive video processing somewhere else.
-
-
-### Custom Components
-
-This is a distributed application that uses queues, so theoretically custom components can do anything. They just need to properly interface with the queue system and register commands with the interaction processor.
-
-
-## Notes
-
-Constructive criticism is encouraged. 
-
+See [deployment and local tests](container/README.md) for configuration,
+scaling, recovery and cutover requirements.
 
 ### Diagnosing YouTube failures
 
@@ -67,14 +76,14 @@ updating, verify the upstream release SHA-256 and bundled EJS version.
 A PO token warning is a diagnostic clue, not proof of the reason for a 403.
 Do not post API keys, cookies or signed media URLs in bug reports.
 
-With the integration Redis service running, set `YT_DOWNLOAD_TEST_ID` to
+With the integration Valkey service running, set `YT_DOWNLOAD_TEST_ID` to
 a short, accessible test video you have permission to use and run
 `npm run test:integration -- --runInBand`. This exercises yt-dlp and FFmpeg
 without a Data API key. Set `YT_TOKEN` separately for live metadata tests.
 
 
 Run a single audio download from the production image on the worker network
-without Discord credentials, Redis, a Data API key or a deployment. From
+without Discord credentials, Valkey, a Data API key or a deployment. From
 the repository root (BuildKit required), using Blender's Big Buck Bunny:
 
 ```sh

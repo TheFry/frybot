@@ -3,18 +3,19 @@ import { ChatInputCommandInteraction } from 'discord.js';
 import { createMockInteraction, createMockButtonInteraction, createMockMessage, createMockModalSubmission } from '../../__mocks__/discord-interaction';
 import { mockYTSearchResults } from '../../__fixtures__/playlist-entries';
 
-const mockEnqueue = jest.fn().mockResolvedValue([{ status: { jsonSet: 'OK', listPush: 1 } }] as never);
+const mockEnqueue = jest.fn<(...args: unknown[]) => Promise<void>>();
 
 jest.mock('../../../src/helpers/redis', () => ({
   redisClient: null,
   newClient: jest.fn(),
 }));
 
-jest.mock('../../../src/helpers/message_queue', () => ({
-  enqueue: mockEnqueue,
+jest.mock('../../../src/storage/ClipStreams', () => ({
+  enqueueClip: mockEnqueue,
 }));
 
 jest.mock('../../../src/helpers/interactions', () => ({
+  interactions: {},
   addInteraction: jest.fn().mockResolvedValue(undefined as never),
 }));
 
@@ -44,7 +45,6 @@ describe('clip command', () => {
       mockMsg.awaitMessageComponent.mockResolvedValue(btnInteraction as never);
 
       const modalSubmission = createMockModalSubmission({
-        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
         startTime: '00:00:00',
         duration: '10',
       });
@@ -57,13 +57,26 @@ describe('clip command', () => {
 
       await execute(interaction);
 
+      expect(interaction.editReply).not.toHaveBeenCalled();
+      expect(modalSubmission.update).toHaveBeenCalledWith({ content: 'Trimming Video...', components: [] });
+      const picker = mockMsg.awaitMessageComponent.mock.calls[0][0] as { filter: (event: unknown) => boolean };
+      expect(picker.filter({ user: { id: 'other' } })).toBe(false);
+      expect(picker.filter(btnInteraction)).toBe(true);
+      const modal = jest.mocked(btnInteraction.showModal).mock.calls[0][0] as { toJSON(): { custom_id: string } };
+      const { custom_id: customId } = modal.toJSON();
+      expect(JSON.stringify(modal.toJSON())).not.toContain('"url"');
+      const options = jest.mocked(btnInteraction.awaitModalSubmit).mock.calls[0][0];
+      const filter = options.filter as (event: unknown) => boolean;
+      expect(filter({ customId, user: { id: 'other' } })).toBe(false);
+      expect(filter({ customId: 'wrong', user: interaction.user })).toBe(false);
+      expect(filter({ customId, user: interaction.user })).toBe(true);
+
       expect(mockEnqueue).toHaveBeenCalledWith(
-        'frybot:clip-jobs-queue',
-        [expect.objectContaining({
+        expect.objectContaining({
           video: expect.objectContaining({ id: 'dQw4w9WgXcQ' }),
           startTime: '00:00:00',
           duration: 10,
-        })]
+        }), modalSubmission.createdTimestamp
       );
     });
 
@@ -79,8 +92,35 @@ describe('clip command', () => {
 
       await execute(interaction);
 
-      expect(interaction.editReply).toHaveBeenCalledWith({ content: '#cancelled', components: [] });
+      expect(btnInteraction.update).toHaveBeenCalledWith({ content: '#cancelled', components: [] });
       expect(mockEnqueue).not.toHaveBeenCalled();
+    });
+
+    it.each(['https://example.org/watch?v=dQw4w9WgXcQ', 'https://youtube.com/watch?v=bad'])(
+      'rejects a foreign host or invalid ID: %s', async queryString => {
+        const interaction = createMockInteraction({ queryString });
+        await execute(interaction);
+        expect(interaction.reply).toHaveBeenCalledWith(expect.stringContaining('not a valid youtube'));
+        expect(yt.search).not.toHaveBeenCalled();
+        expect(mockEnqueue).not.toHaveBeenCalled();
+      });
+
+    it('expires direct URL buttons without treating the error as a search', async () => {
+      const interaction = createMockInteraction({ queryString: 'https://youtu.be/dQw4w9WgXcQ' });
+      const message = createMockMessage();
+      message.awaitMessageComponent.mockRejectedValue(new Error('Timeout') as never);
+      jest.mocked(interaction.reply).mockResolvedValue(message as never);
+      await execute(interaction);
+      expect(interaction.editReply).toHaveBeenCalledWith({ content: 'Timeout waiting for input', components: [] });
+      expect(yt.search).not.toHaveBeenCalled();
+      expect(mockEnqueue).not.toHaveBeenCalled();
+    });
+
+    it('rejects a blank search', async () => {
+      const interaction = createMockInteraction({ queryString: '   ' });
+      await execute(interaction);
+      expect(interaction.reply).toHaveBeenCalledWith(expect.stringContaining('Enter a search'));
+      expect(yt.search).not.toHaveBeenCalled();
     });
 
     it('rejects URL without v parameter', async () => {
@@ -99,13 +139,11 @@ describe('clip command', () => {
 
   describe('search flow', () => {
     it('enqueues clip job when user searches and selects from results', async () => {
-      // For search flow, the query is not a valid URL so it falls into the catch block
       const mockMsg = createMockMessage();
       const selectBtn = createMockButtonInteraction('select', 'Select Video');
       mockMsg.awaitMessageComponent.mockResolvedValue(selectBtn as never);
 
       const modalSubmission = createMockModalSubmission({
-        url: 'https://www.youtube.com/watch?v=abc123',
         startTime: '00:00:05',
         duration: '15',
       });
@@ -118,10 +156,9 @@ describe('clip command', () => {
 
       expect(yt.search).toHaveBeenCalledWith('test search', 5, 'video', process.env['YT_TOKEN']);
       expect(mockEnqueue).toHaveBeenCalledWith(
-        'frybot:clip-jobs-queue',
-        [expect.objectContaining({
+        expect.objectContaining({
           duration: 15,
-        })]
+        }), modalSubmission.createdTimestamp
       );
     });
 
@@ -140,13 +177,29 @@ describe('clip command', () => {
   });
 
   describe('modal validation', () => {
+    it.each([
+      ['00:60:00', '5', 'start time'],
+      ['nonsense', '5', 'start time'],
+      ['00:00:01', '60.1', 'at most 60'],
+    ])('rejects start=%s, duration=%s', async (startTime, duration, reason) => {
+      const message = createMockMessage();
+      const button = createMockButtonInteraction('select');
+      message.awaitMessageComponent.mockResolvedValue(button as never);
+      const modal = createMockModalSubmission({ startTime, duration });
+      jest.mocked(button.awaitModalSubmit).mockResolvedValue(modal);
+      const interaction = createMockInteraction({ queryString: 'https://youtu.be/dQw4w9WgXcQ' });
+      jest.mocked(interaction.reply).mockResolvedValue(message as never);
+      await execute(interaction);
+      expect(modal.update).toHaveBeenCalledWith({ content: expect.stringContaining(reason), components: [] });
+      expect(mockEnqueue).not.toHaveBeenCalled();
+    });
+
     it('does not enqueue when duration is invalid (NaN)', async () => {
       const mockMsg = createMockMessage();
       const btnInteraction = createMockButtonInteraction('select', 'Select');
       mockMsg.awaitMessageComponent.mockResolvedValue(btnInteraction as never);
 
       const modalSubmission = createMockModalSubmission({
-        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
         startTime: '00:00:00',
         duration: 'notanumber',
       });
@@ -159,7 +212,7 @@ describe('clip command', () => {
 
       await execute(interaction);
 
-      expect(modalSubmission.update).toHaveBeenCalledWith('Enter a positive clip duration in seconds.');
+      expect(modalSubmission.update).toHaveBeenCalledWith({ content: 'Enter a positive clip duration of at most 60 seconds.', components: [] });
       expect(mockEnqueue).not.toHaveBeenCalled();
     });
 
@@ -169,7 +222,6 @@ describe('clip command', () => {
       mockMsg.awaitMessageComponent.mockResolvedValue(btnInteraction as never);
 
       const modalSubmission = createMockModalSubmission({
-        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
         startTime: '00:00:00',
         duration: '0',
       });
@@ -182,7 +234,7 @@ describe('clip command', () => {
 
       await execute(interaction);
 
-      expect(modalSubmission.update).toHaveBeenCalledWith('Enter a positive clip duration in seconds.');
+      expect(modalSubmission.update).toHaveBeenCalledWith({ content: 'Enter a positive clip duration of at most 60 seconds.', components: [] });
       expect(mockEnqueue).not.toHaveBeenCalled();
     });
 
@@ -205,13 +257,12 @@ describe('clip command', () => {
     });
 
     it('logs and replies with error when enqueue fails', async () => {
-      mockEnqueue.mockResolvedValueOnce([{ error: 'queue full' }] as never);
+      mockEnqueue.mockRejectedValueOnce(new Error('queue full'));
       const mockMsg = createMockMessage();
       const btnInteraction = createMockButtonInteraction('select', 'Select');
       mockMsg.awaitMessageComponent.mockResolvedValue(btnInteraction as never);
 
       const modalSubmission = createMockModalSubmission({
-        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
         startTime: '00:00:00',
         duration: '10',
       });
@@ -240,7 +291,7 @@ describe('clip command', () => {
 
       await execute(interaction);
 
-      expect(interaction.editReply).toHaveBeenCalledWith({ content: '#cancelled', components: [] });
+      expect(cancelBtn.update).toHaveBeenCalledWith({ content: '#cancelled', components: [] });
       expect(mockEnqueue).not.toHaveBeenCalled();
     });
 
@@ -256,7 +307,7 @@ describe('clip command', () => {
 
       await execute(interaction);
 
-      expect(interaction.editReply).toHaveBeenCalledWith(
+      expect(nextBtn.update).toHaveBeenCalledWith(
         expect.objectContaining({ content: 'No video selected. Try a different search or use a direct url' })
       );
       expect(mockEnqueue).not.toHaveBeenCalled();
@@ -286,11 +337,10 @@ describe('clip command', () => {
       expect(mockEnqueue).not.toHaveBeenCalled();
     });
 
-    it('throws when error has no code property (line 183 false branch)', async () => {
+    it('propagates a reply error without a code property', async () => {
       const interaction = createMockInteraction({
         queryString: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
       });
-      // Plain Error with no .code property — hasProperties(err, ['code']) → false
       (interaction.reply as ReturnType<typeof jest.fn>).mockRejectedValue(new Error('plain error') as never);
 
       await expect(execute(interaction)).rejects.toThrow('plain error');
@@ -306,7 +356,6 @@ describe('clip command', () => {
       mockMsg.awaitMessageComponent.mockResolvedValue(selectBtn as never);
 
       const modalSubmission = createMockModalSubmission({
-        url: 'https://www.youtube.com/watch?v=vid1',
         startTime: '00:00:05',
         duration: '10',
       });
@@ -320,16 +369,15 @@ describe('clip command', () => {
       expect(mockEnqueue).toHaveBeenCalled();
     });
 
-    it.each([undefined, { status: { jsonSet: 'OK', listPush: { err: 'failed' } } }])(
+    it.each(['timeout', 'connection closed'])(
       'reports an incomplete enqueue: %j', async result => {
-      mockEnqueue.mockResolvedValueOnce([result] as never);
+      mockEnqueue.mockRejectedValueOnce(new Error(result));
 
       const mockMsg = createMockMessage();
       const btnInteraction = createMockButtonInteraction('select', 'Select');
       mockMsg.awaitMessageComponent.mockResolvedValue(btnInteraction as never);
 
       const modalSubmission = createMockModalSubmission({
-        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
         startTime: '00:00:00',
         duration: '10',
       });

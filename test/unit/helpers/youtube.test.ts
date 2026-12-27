@@ -45,6 +45,7 @@ describe('youtube unit', () => {
       mockAxiosGet.mockRejectedValue(new Error('network error') as never);
       const result = await yt.search('query', 5, 'video', 'key');
       expect(result).toEqual([]);
+      expect(mockAxiosGet).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ timeout: 10_000 }));
     });
 
     it('returns results for a single page', async () => {
