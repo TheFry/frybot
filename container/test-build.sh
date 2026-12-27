@@ -51,6 +51,8 @@ done
 if DEPLOY=1 DEBUG=1 ./build.sh 2>/dev/null; then exit 1; fi
 if DEPLOY=yes ./build.sh 2>/dev/null; then exit 1; fi
 [[ ! -s $TRACE ]]
-[[ $(grep -c 'force_pull = true' frybot.hcl) == 5 ]]
-[[ $(grep -c 'image = var.image' frybot.hcl) == 5 ]]
-[[ $(grep -c 'memory = 512' frybot.hcl) == 3 ]]
+[[ $(grep -c 'force_pull = true' frybot.hcl) == 3 ]]
+[[ $(grep -c 'image = var.image' frybot.hcl) == 3 ]]
+[[ $(grep -c 'memory = 1536' frybot.hcl) == 1 ]]
+[[ $(grep -c 'VALKEY_URL' frybot.hcl) == 3 ]]
+[[ $(grep -o 'secret/data/discord/voicebot[123]' frybot.hcl | sort -u | wc -l) == 3 ]]

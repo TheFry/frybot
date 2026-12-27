@@ -1,47 +1,11 @@
-import Redis, { Result, Callback } from 'ioredis';
-import { readFileSync } from 'fs';
-import { Snowflake } from 'discord.js';
-import {  LogType, logConsole } from './logger';
-
-const VALKEY_URL = process.env['VALKEY_URL'] || process.env['REDIS_URL'] || 'redis://localhost:6379';
-const REDIS_SCRIPT_DIR = './redis_scripts';
-
-declare module 'ioredis' {
-  interface RedisCommander<Context> {
-    enqueue(
-      queueKey: string,
-      entryKey: string,
-      uuid: string,
-      message: string,
-      inFront?: string,
-      callback?: Callback<string>
-    ): Result<[string | object, number | object], Context>;
-
-    checkIfWatched(
-      redis_watchedKey: string,
-      redis_freeKey: string,
-      channelId: Snowflake,
-      callback?: Callback<string>
-    ): Result<string, Context>;
-  }
-}
+import Redis from 'ioredis';
+import { LogType, logConsole } from './logger';
 
 export let redisClient: Redis | null = null;
 
-export async function newClient(url: string = VALKEY_URL) {
-  const newClient = new Redis(url, { keyPrefix: 'frybot:v2:' });
-
-  newClient.defineCommand('enqueue', {
-    numberOfKeys: 2,
-    lua: readFileSync(`${REDIS_SCRIPT_DIR}/enqueue.lua`).toString()
-  });
-
-  newClient.defineCommand('checkIfWatched', {
-    numberOfKeys: 2,
-    lua: readFileSync(`${REDIS_SCRIPT_DIR}/checkIfWatched.lua`).toString(),
-  });
-
-  newClient.on('error', err => logConsole({msg: `Redis Client Error - ${err}`, type: LogType.Error}));
-  redisClient = newClient;
-  return newClient;
+export async function newClient(url = process.env.VALKEY_URL || process.env.REDIS_URL || 'redis://localhost:6379') {
+  const client = new Redis(url, { keyPrefix: 'frybot:v2:', maxRetriesPerRequest: 2 });
+  client.on('error', () => logConsole({ msg: 'Valkey connection error', type: LogType.Error }));
+  redisClient = client;
+  return client;
 }

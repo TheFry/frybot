@@ -5,12 +5,6 @@ import { YTSearchResult } from './youtube';
 export class DiscordClient extends Client { commands: any; }
 
 
-export interface ChannelEvent {
-	type: 'stop' | 'skip' | 'pause' | 'unpause' | 'replay';
-	channelId: Snowflake;
-  interactionId?: Snowflake;
-}
-
 export interface ClipJob {
   video: YTSearchResult;
   startTime: string;
@@ -18,11 +12,6 @@ export interface ClipJob {
   interactionId: Snowflake;
 }
 
-export const FREE_CHANNELS_KEY = 'frybot:free-channels';
-export const WATCHED_CHANNELS_KEY = 'frybot:reserved-channels';
-export const CHANNEL_EVENT_KEY = 'frybot:v2:discord:channel-events';
-export const CLIP_QUEUE_KEY =  'frybot:clip-jobs-queue';
-export const INTERACTION_QUEUE_KEY = 'frybot:interaction-queue';
 export const MEDIA_DIR = '/frybot_media';
 
 export function checkVars(): void {

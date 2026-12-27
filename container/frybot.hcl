@@ -26,7 +26,7 @@ job "frybot" {
       env {
         DEPLOY = 1
         // DEBUG = 1
-        REDIS_URL = "redis://redis.service.consul:6379"
+        VALKEY_URL = "redis://valkey.service.consul:6379"
         LOG_LEVEL = 3
       }
 
@@ -57,7 +57,7 @@ job "frybot" {
       }
     }
 
-    task "voicebot1" {
+    task "voice-manager" {
       driver = "docker"
 
       config {
@@ -67,13 +67,13 @@ job "frybot" {
       }
 
       env {
-        REDIS_URL = "redis://redis.service.consul:6379"
+        VALKEY_URL = "redis://valkey.service.consul:6379"
         LOG_LEVEL = 3
       }
 
       resources {
-        cpu = "500"
-        memory = 512
+        cpu = 1500
+        memory = 1536
       }
 
       vault {
@@ -82,80 +82,13 @@ job "frybot" {
 
       template {
         data = <<EOF
-        DC_TOKEN={{with secret "secret/data/discord/voicebot1"}}{{.Data.data.DC_TOKEN}}{{end}}
-        YT_TOKEN={{with secret "secret/data/discord/voicebot1"}}{{.Data.data.YT_TOKEN}}{{end}}
+        VOICE_TOKENS={{with secret "secret/data/discord/voicebot1"}}{{.Data.data.DC_TOKEN}}{{end}},{{with secret "secret/data/discord/voicebot2"}}{{.Data.data.DC_TOKEN}}{{end}},{{with secret "secret/data/discord/voicebot3"}}{{.Data.data.DC_TOKEN}}{{end}}
         EOF
         env = true
         destination = "secrets/env"
       }
     }
     
-    task "voicebot2" {
-      driver = "docker"
-
-      config {
-        image = var.image
-        force_pull = true
-        args = [ "built/voice_bot/main.js" ]
-      }
-
-      env {
-        REDIS_URL = "redis://redis.service.consul:6379"
-        LOG_LEVEL = 3
-      }
-
-      resources {
-        cpu = "500"
-        memory = 512
-      }
-
-      vault {
-        policies = ["default", "sassy-bot"]
-      }
-
-      template {
-        data = <<EOF
-        DC_TOKEN={{with secret "secret/data/discord/voicebot2"}}{{.Data.data.DC_TOKEN}}{{end}}
-        YT_TOKEN={{with secret "secret/data/discord/voicebot2"}}{{.Data.data.YT_TOKEN}}{{end}}
-        EOF
-        env = true
-        destination = "secrets/env"
-      }
-    }
-
-    task "voicebot3" {
-      driver = "docker"
-
-      config {
-        image = var.image
-        force_pull = true
-        args = [ "built/voice_bot/main.js" ]
-      }
-
-      env {
-        REDIS_URL = "redis://redis.service.consul:6379"
-        LOG_LEVEL = 3
-      }
-
-      resources {
-        cpu = "500"
-        memory = 512
-      }
-
-      vault {
-        policies = ["default", "sassy-bot"]
-      }
-
-      template {
-        data = <<EOF
-        DC_TOKEN={{with secret "secret/data/discord/voicebot3"}}{{.Data.data.DC_TOKEN}}{{end}}
-        YT_TOKEN={{with secret "secret/data/discord/voicebot3"}}{{.Data.data.YT_TOKEN}}{{end}}
-        EOF
-        env = true
-        destination = "secrets/env"
-      }
-    }
-
     task "ffmpeg" {
       driver = "docker"
 
@@ -166,7 +99,7 @@ job "frybot" {
       }
 
       env {
-        REDIS_URL = "redis://redis.service.consul:6379"
+        VALKEY_URL = "redis://valkey.service.consul:6379"
         LOG_LEVEL = 3
       }
 
