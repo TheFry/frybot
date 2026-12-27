@@ -8,7 +8,6 @@ import { SlashCommandBuilder,
 
 import { decode } from 'html-entities';
 import * as yt from '../../helpers/youtube';
-import { PlaylistEntry } from '../../helpers/playlist';
 import { queueSongs } from '../queue-songs';
 
 const YT_TOKEN = process.env['YT_TOKEN'] as string;
@@ -77,15 +76,7 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
     await interaction.editReply({ content: 'Your voice channel changed. Run /play again.', components: [] });
     return;
   }
-  const entry: PlaylistEntry = {
-    youtubeVideoId: songId,
-    youtubeVideoTitle: songName,
-    interactionId: interaction.id
-  };
-
-  const { added, warning } = await queueSongs(channelId, member.guild.id, [entry], next);
-  let content = added ? `Added ${songName} to queue` : `Error adding ${songName} to queue.`;
-  if(warning) content += `. ${warning}`;
+  const content = await queueSongs(channelId, member.guild.id, interaction.id, [{ id: songId, name: songName }], next);
   await interaction.editReply({ content, components: [] });
 }
 

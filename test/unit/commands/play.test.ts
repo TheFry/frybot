@@ -3,22 +3,9 @@ import { ChatInputCommandInteraction } from 'discord.js';
 import { createMockInteraction, createMockButtonInteraction, createMockMessage } from '../../__mocks__/discord-interaction';
 import { mockYTSearchResults } from '../../__fixtures__/playlist-entries';
 
-const mockAddSong = jest.fn().mockResolvedValue([] as never);
-const mockCheckIfWatched = jest.fn().mockResolvedValue(undefined as never);
-const mockSetnx = jest.fn().mockResolvedValue(1 as never);
-
-jest.mock('../../../src/helpers/redis', () => ({
-  redisClient: {
-    setnx: mockSetnx,
-    checkIfWatched: mockCheckIfWatched,
-  },
-  newClient: jest.fn(),
-}));
-
-jest.mock('../../../src/helpers/playlist', () => ({
-  addSong: mockAddSong,
-  PlaylistEntry: {},
-}));
+const mockSend = jest.fn().mockResolvedValue('Worker confirmed.' as never);
+jest.mock('../../../src/helpers/redis', () => ({ redisClient: {} }));
+jest.mock('../../../src/storage/CommandStream', () => ({ sendCommand: mockSend }));
 
 jest.mock('../../../src/helpers/youtube', () => ({
   search: jest.fn().mockResolvedValue(mockYTSearchResults as never),
@@ -51,16 +38,11 @@ describe('play command', () => {
     expect(interaction.reply).toHaveBeenCalledWith({ content: 'Searching youtube for test query' });
     expect(yt.search).toHaveBeenCalledWith('test query', 5, 'video', process.env['YT_TOKEN']);
     expect(btnInteraction.update).toHaveBeenCalledWith({ content: 'Adding Test Song 1 to queue...', components: [] });
-    expect(interaction.editReply).toHaveBeenLastCalledWith({ content: 'Added Test Song 1 to queue', components: [] });
-    expect(mockSetnx).toHaveBeenCalledWith('discord:channel:12345:guild-id', '99999');
-    expect(mockSetnx.mock.invocationCallOrder[0]).toBeLessThan(mockAddSong.mock.invocationCallOrder[0]);
-    expect(mockAddSong.mock.invocationCallOrder[0]).toBeLessThan(mockCheckIfWatched.mock.invocationCallOrder[0]);
-    expect(mockAddSong).toHaveBeenCalledWith('12345', [
-      expect.objectContaining({
-        youtubeVideoId: 'abc123',
-        youtubeVideoTitle: 'Test Song 1',
-      })
-    ], false);
+    expect(interaction.editReply).toHaveBeenLastCalledWith({ content: 'Worker confirmed.', components: [] });
+    expect(mockSend).toHaveBeenCalledWith({}, {
+      type: 'play', channelId: '12345', guildId: '99999', interactionId: interaction.id,
+      tracks: [{ id: interaction.id + ':0', title: 'Test Song 1', audio: { type: 'youtube', videoId: 'abc123' } }],
+    });
   });
 
   it.each([null, 'other-channel'])('does not queue if the requester moves to %s before selection', async channelId => {
@@ -75,8 +57,7 @@ describe('play command', () => {
     expect(interaction.editReply).toHaveBeenLastCalledWith(expect.objectContaining({
       content: expect.stringContaining('voice channel changed'),
     }));
-    expect(mockSetnx).not.toHaveBeenCalled();
-    expect(mockAddSong).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it('rejects non-guild interactions without dereferencing a missing member', async () => {
@@ -92,7 +73,7 @@ describe('play command', () => {
     await execute(interaction);
 
     expect(interaction.editReply).toHaveBeenCalledWith('You must be in a voice channel to play music!');
-    expect(mockAddSong).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it('stops before showing a picker when YouTube returns no results', async () => {
@@ -106,7 +87,7 @@ describe('play command', () => {
     expect(interaction.editReply).toHaveBeenCalledTimes(1);
     expect(interaction.editReply).toHaveBeenCalledWith('No YouTube results. Try another search or try again later.');
     expect(mockMsg.awaitMessageComponent).not.toHaveBeenCalled();
-    expect(mockAddSong).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it('handles button click timeout', async () => {
@@ -119,10 +100,10 @@ describe('play command', () => {
     await execute(interaction);
 
     expect(interaction.editReply).toHaveBeenCalledWith({ content: 'Timeout waiting for input', components: [] });
-    expect(mockAddSong).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it('uses inFront=true when next option is set', async () => {
+  it('routes as next when next option is set', async () => {
     const mockMsg = createMockMessage();
     const btnInteraction = createMockButtonInteraction('abc123', 'Test Song 1');
     mockMsg.awaitMessageComponent.mockResolvedValue(btnInteraction as never);
@@ -132,7 +113,7 @@ describe('play command', () => {
 
     await execute(interaction);
 
-    expect(mockAddSong).toHaveBeenCalledWith('12345', expect.anything(), true);
+    expect(mockSend).toHaveBeenCalledWith({}, expect.objectContaining({ type: 'next' }));
   });
 
   it('returns when query is null', async () => {
@@ -140,7 +121,7 @@ describe('play command', () => {
     await execute(interaction);
 
     expect(yt.search).not.toHaveBeenCalled();
-    expect(mockAddSong).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it('truncates button label when song name exceeds 80 characters', async () => {
@@ -158,9 +139,9 @@ describe('play command', () => {
 
     await execute(interaction);
 
-    expect(mockAddSong).toHaveBeenCalledWith('12345', [
-      expect.objectContaining({ youtubeVideoId: 'trunc1' }),
-    ], false);
+    expect(mockSend).toHaveBeenCalledWith({}, expect.objectContaining({
+      tracks: [expect.objectContaining({ audio: { type: 'youtube', videoId: 'trunc1' } })],
+    }));
   });
 
   it('returns without adding song when button has no label', async () => {
@@ -178,7 +159,7 @@ describe('play command', () => {
 
     await execute(interaction);
 
-    expect(mockAddSong).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 });
 

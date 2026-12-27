@@ -92,15 +92,10 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
     await submission.editReply(changed);
     return;
   }
-  const entries = videos.map(vid => ({
-    youtubeVideoId: vid.id,
-    youtubeVideoTitle: vid.name,
-    interactionId: interaction.id
-  }));
-  const { added, warning } = await queueSongs(channelId, member.guild.id, entries);
-  let status = added ? `Queued ${added} of ${requested} songs.` : 'Error adding songs';
-  if(warning) status += ` ${warning}`;
-  await submission.editReply(invalid + status);
+  const status = await queueSongs(channelId, member.guild.id, interaction.id, videos);
+  const missing = requested - videos.length;
+  const unavailable = missing > 0 ? 'Unavailable videos: ' + missing + ' skipped.\n' : '';
+  await submission.editReply(invalid + unavailable + status);
 }
 
 const command = new SlashCommandBuilder()
