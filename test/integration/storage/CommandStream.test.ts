@@ -99,3 +99,14 @@ it('isolates guilds on two partitions and does not dispatch a misrouted command'
     await client.del(otherStream, otherStream + ':misrouted', otherStream + ':request');
   }
 });
+
+it('does not invite a second skip when an applied command expires before ACK', async () => {
+  const id = await client.xadd(stream, '*', 'command', JSON.stringify({ ...cmd, expiresAt: 1 }));
+  await client.set(stream + ':request', id!);
+  await client.eval("return redis.call('XGROUP','CREATE',KEYS[1],'voice','0')", 1, stream);
+  await client.xreadgroup('GROUP', 'voice', 'previous', 'STREAMS', stream, '>');
+  const handle = jest.fn(async () => 'skipped');
+  worker = consumeCommands(client, 0, handle, controller.signal);
+  expect(await sendCommand(client, cmd)).toMatch(/without confirmation/);
+  expect(handle).not.toHaveBeenCalled();
+});

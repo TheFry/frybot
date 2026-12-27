@@ -1,6 +1,5 @@
 variable "image" {
   type    = string
-  default = "docker-reg.service.consul:5000/frybot:prod"
 }
 
 job "frybot" {

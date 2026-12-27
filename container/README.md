@@ -52,5 +52,5 @@ jobs. Do not point tests at live data.
    stale workers, clip backlog, shared storage usage and OOM events.
 
 BuildKit is required. All tasks pull on startup, including manual submissions
-using the default mutable prod tag. The registry must therefore be reachable
+which must now supply an explicit image tag. The registry must therefore be reachable
 even if the node has cached an older image.

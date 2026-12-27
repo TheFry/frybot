@@ -14,7 +14,7 @@ import { SlashCommandBuilder,
 import { videoId } from '../youtube-link';
 import * as yt from '../../helpers/youtube';
 import { enqueueClip } from '../../storage/ClipStreams';
-import { addInteraction } from '../../helpers/interactions';
+import { addInteraction, interactions } from '../../helpers/interactions';
 import { ClipJob, MAX_CLIP_SECONDS, timeConverter, TimeConverterReturn } from '../../helpers/common';
 import { randomBytes } from 'crypto';
 import { logConsole, LogType } from '../../helpers/logger';
@@ -83,7 +83,7 @@ async function getModalData(interaction: ButtonInteraction, videoData: yt.YTSear
     return null;
   }
   await submission.update({ content: 'Trimming Video...', components: [] });
-  addInteraction(submission);
+  addInteraction(submission, true);
   return { startTime, duration, interaction: submission };
 }
 
@@ -168,6 +168,7 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
     await enqueueClip(job, modalData.interaction.createdTimestamp);
   } catch {
     logConsole({ msg: 'Error adding clip job to the processing queue', type: LogType.Error });
+    delete interactions[modalData.interaction.id];
     await modalData.interaction.editReply('Failed adding clip job to the processing queue.');
   }
 }

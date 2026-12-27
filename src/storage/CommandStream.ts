@@ -134,7 +134,7 @@ export async function consumeCommands(client: Redis, partition: number,
         continue;
       }
       if(signal.aborted) break;
-      const result = cmd.expiresAt! <= Date.now() ? 'Voice command expired. Please retry.' : await handle(cmd);
+      const result = cmd.expiresAt! <= Date.now() ? 'Voice command expired without confirmation. Check playback before trying again.' : await handle(cmd);
       if(!signal.aborted) await reader.eval(finish, 2, stream, key, GROUP, id, result, TTL);
     }
   } finally {

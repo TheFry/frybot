@@ -14,10 +14,18 @@ export interface DiscordResponse {
 export const INTERACTION_TIMEOUT = 825_000; // 75 seconds before Discord expiry.
 export const interactions: Record<Snowflake, BaseInteraction> = Object.create(null);
 
-export async function addInteraction(interaction: BaseInteraction) {
+export async function addInteraction(interaction: BaseInteraction, clip = false) {
   interactions[interaction.id] = interaction;
   const timeout = Math.max(0, interaction.createdTimestamp + INTERACTION_TIMEOUT - Date.now());
-  setTimeout(() => { delete interactions[interaction.id]; }, timeout);
+  setTimeout(() => {
+    if(interactions[interaction.id] !== interaction) return;
+    delete interactions[interaction.id];
+    if(clip && interaction.isModalSubmit()) {
+      void interaction.editReply('Clip delivery timed out. Please try again.').catch(() => {
+        logConsole({ msg: 'Clip timeout notification failed', type: LogType.Error });
+      });
+    }
+  }, timeout).unref();
 }
 
 export function isClipFile(file: unknown): file is string {
@@ -50,7 +58,7 @@ async function attachment(file: string) {
   }
 }
 
-export async function deliverResponse(response: unknown) {
+export async function deliverResponse(response: unknown, finalAttempt = false) {
   const { interactionId, content, files = [] } = response as DiscordResponse;
   if(typeof interactionId !== 'string' || !interactionId || typeof content !== 'string' || !content
     || !Array.isArray(files) || files.length > 1 || !files.every(isClipFile)) {
@@ -60,6 +68,11 @@ export async function deliverResponse(response: unknown) {
   if(!interaction || !(interaction.isChatInputCommand() || interaction.isModalSubmit())) return;
 
   // Replace, don't append, attachments on a replay after an ambiguous HTTP result.
-  await interaction.editReply({ content, attachments: [], files: await Promise.all(files.map(attachment)) });
+  try {
+    await interaction.editReply({ content, attachments: [], files: await Promise.all(files.map(attachment)) });
+  } catch(err) {
+    if(!finalAttempt) throw err;
+    await interaction.editReply('Could not deliver your clip. Please try again.');
+  }
   delete interactions[interactionId];
 }

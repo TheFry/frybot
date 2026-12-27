@@ -15,6 +15,7 @@ const timeout = setTimeout(() => { console.error('Timed out'); process.exit(1); 
 async function run() {
   assert.equal(process.getuid(), 1000);
   console.log('memory.max', memory('max'));
+  assert.equal(Number(memory('max')), 1536 * 1024 * 1024);
   const client = await newClient();
   const lease = await acquireLease(client, 0, () => process.exit(1));
   const abort = new AbortController();

@@ -56,3 +56,4 @@ if DEPLOY=yes ./build.sh 2>/dev/null; then exit 1; fi
 [[ $(grep -c 'memory = 1536' frybot.hcl) == 1 ]]
 [[ $(grep -c 'VALKEY_URL' frybot.hcl) == 3 ]]
 [[ $(grep -o 'secret/data/discord/voicebot[123]' frybot.hcl | sort -u | wc -l) == 3 ]]
+! grep -q 'default = .*:prod' frybot.hcl || exit 1

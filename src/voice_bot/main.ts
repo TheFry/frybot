@@ -35,6 +35,9 @@ async function run() {
       await Promise.all([ready, client.login(tokens[i])]);
     }));
     if(abort.signal.aborted) return;
+    if(new Set(clients.map(client => client.user!.id)).size !== clients.length) {
+      throw new Error('Duplicate voice identity');
+    }
     manager = new VoiceManager(redis, clients, index, count, lease, fail);
     await manager.recover();
     // Also pick up persisted sessions after a disconnect or capacity shortage.

@@ -75,6 +75,12 @@ describe('clip responses', () => {
 });
 
 describe('clip attachment lifecycle', () => {
+  it('sends a terminal text response when the last attachment read fails', async () => {
+    rmSync(path);
+    await deliverResponse({ interactionId: '42', content: 'audio', files: [path] }, true);
+    expect(editReply).toHaveBeenCalledWith(expect.stringContaining('Could not deliver'));
+    expect(interactions['42']).toBeUndefined();
+  });
   let dir: string;
   let path: string;
   const editReply = jest.fn<(payload: unknown) => Promise<void>>();
@@ -164,4 +170,20 @@ it('rejects malformed attachments and ignores expired interactions', async () =>
   await expect(deliverResponse({ interactionId: 'expired', content: 'Ready', files: [42 as never] }))
     .rejects.toThrow('Invalid interaction response');
   await expect(deliverResponse({ interactionId: 'expired', content: 'Too late' })).resolves.toBeUndefined();
+});
+
+it('reports an outstanding clip timeout but leaves completed interactions alone', async () => {
+  jest.useFakeTimers();
+  try {
+    const editReply = jest.fn(async () => {});
+    for(const id of ['timeout', 'done']) {
+      await addInteraction({ id, createdTimestamp: Date.now(), isModalSubmit: () => true, editReply } as unknown as BaseInteraction, true);
+    }
+    delete interactions.done;
+    await jest.advanceTimersByTimeAsync(825000);
+    expect(editReply).toHaveBeenCalledTimes(1);
+    expect(editReply).toHaveBeenCalledWith(expect.stringContaining('timed out'));
+  } finally {
+    jest.useRealTimers();
+  }
 });

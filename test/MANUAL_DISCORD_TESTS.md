@@ -10,8 +10,8 @@ Run this before every production release.
 
 - [ ] Test server with the bot(s) invited and slash commands registered
 - [ ] At least one voice channel in the test server
-- [ ] `cmd_processor` and at least one `voice_bot` instance running (dev or Nomad)
-- [ ] Redis accessible to all running processes
+- [ ] `cmd_processor` and one voice manager per partition running (dev or Nomad)
+- [ ] Valkey accessible to all running processes
 - [ ] A second Discord account (or a friend) for multi-user tests
 
 ---
@@ -67,7 +67,7 @@ Run this before every production release.
 
 ## Multi-Bot Coordination
 
-- [ ] Start two separate voice sessions in different channels — confirm different voicebot instances handle each (check logs for `voicebot1` vs `voicebot2`)
+- [ ] Start two separate voice sessions in different channels — confirm separate grouped identities play in the same guild; stop one and verify the other continues
 - [ ] Stop one session — confirm the other session continues uninterrupted
 - [ ] Fill all three voice bot slots simultaneously — fourth attempt to start a new session either waits or fails gracefully
 
@@ -85,5 +85,5 @@ Run this before every production release.
 ## Post-Test Cleanup
 
 - [ ] All test voice sessions ended
-- [ ] No stale keys left in Redis (`redis-cli keys "discord:channel:*"`)
-- [ ] No orphaned `frybot:reserved-channels` entries (`redis-cli smembers frybot:reserved-channels`)
+- [ ] Stopped sessions have no current or queued item in Valkey (v2 revision markers are expected)
+- [ ] A replacement manager resumes an active playlist; the old owner cannot change it

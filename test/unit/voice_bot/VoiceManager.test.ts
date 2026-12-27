@@ -6,10 +6,10 @@ import { VoiceManager } from '../../../src/voice_bot/VoiceManager';
 
 const mockSessions: FakeSession[] = [];
 const mockConnections: FakeConnection[] = [];
-const mockJoin = jest.fn<(opts: {group:string}) => FakeConnection>(() => new FakeConnection());
+const mockJoin = jest.fn<(opts: {group:string; channelId:string}) => FakeConnection>(opts => new FakeConnection(opts));
 const mockReady = jest.fn<() => Promise<void>>();
 const mockActive = jest.fn<() => Promise<{guildId:string;channelId:string}[]>>();
-const mockRead = jest.fn(async () => ({ revision: 'r' }));
+const mockRead = jest.fn(async () => ({ revision: 'r', queued: 1, current: null }));
 const mockApply = jest.fn(async () => ({ status: 'applied' }));
 class FakeSession {
   stopped = false;
@@ -23,11 +23,11 @@ class FakeConnection extends EventEmitter {
   state = { status: 'ready' };
   subscribe = jest.fn();
   destroy = jest.fn();
-  constructor() { super(); mockConnections.push(this); }
+  constructor(public joinConfig: {channelId: string}) { super(); mockConnections.push(this); }
 }
 jest.mock('@discordjs/voice', () => ({
-  createAudioPlayer: () => ({}), NoSubscriberBehavior: { Pause: 'pause' },
-  joinVoiceChannel: (...args: [{group:string}]) => mockJoin(...args),
+  createAudioPlayer: () => ({ pause: jest.fn() }), NoSubscriberBehavior: { Pause: 'pause' },
+  joinVoiceChannel: (...args: [{group:string; channelId:string}]) => mockJoin(...args),
   entersState: () => mockReady(), VoiceConnectionStatus: { Ready: 'ready', Destroyed: 'destroyed', Disconnected: 'disconnected' }
 }));
 jest.mock('../../../src/voice_bot/PlaybackSession', () => ({
@@ -41,7 +41,7 @@ jest.mock('../../../src/storage/PlaylistRepository', () => ({
   }
 }));
 
-const clients = ['1','2','3'].map(id => ({
+const clients = ['1','2','3'].map(id => Object.assign(new EventEmitter(), {
   user: { id }, isReady: () => true,
   guilds: { cache: new Map(['a','b'].map(g => [g, { voiceAdapterCreator: id }])) }
 })) as unknown as Client[];
@@ -49,6 +49,7 @@ const play = { type: 'play', guildId: 'a', channelId: '1', interactionId: 'i' } 
 const make = (count = 1) => new VoiceManager({} as Redis, clients, 0, count, { key: 'k', token: 't' }, jest.fn());
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRead.mockReset().mockResolvedValue({ revision: 'r', queued: 1, current: null });
   mockSessions.length = mockConnections.length = 0;
   mockActive.mockResolvedValue([]);
   mockReady.mockResolvedValue();
@@ -88,6 +89,7 @@ it('ignores stale disconnects and idle timers, and recovers only this partition'
   expect(mockSessions[1].close).not.toHaveBeenCalled();
   mockConnections[1].state.status = 'destroyed';
   mockConnections[1].emit('destroyed');
+  await new Promise(resolve => setImmediate(resolve));
   expect(mockSessions[1].close).toHaveBeenCalled();
   manager.close();
   await manager.recover();
@@ -101,7 +103,7 @@ it('handles stale and offline commands without joining a voice channel', async (
   expect(await manager.handle({ ...play, expiresAt: 1 })).toMatch(/expired/);
   expect(await manager.handle({ ...play, type: 'pause' })).toMatch(/Nothing/);
   expect(await manager.handle(stop)).toMatch(/Stopped/);
-  mockRead.mockResolvedValueOnce({ revision: 'command:i' });
+  mockRead.mockResolvedValueOnce({ revision: 'command:i', queued: 0, current: null });
   await manager.handle(stop);
   expect(mockApply).toHaveBeenCalledTimes(1);
   mockApply.mockResolvedValueOnce({ status: 'conflict' });
@@ -113,9 +115,74 @@ it('releases failed connections and sessions', async () => {
   const manager = make();
   mockReady.mockRejectedValueOnce(new Error('join'));
   await manager.handle(play);
+  await new Promise(resolve => setImmediate(resolve));
   expect(mockSessions[0].close).toHaveBeenCalled();
   await manager.handle(play);
   mockSessions[1].handle.mockRejectedValueOnce(new Error('failed'));
   await expect(manager.handle(play)).rejects.toThrow('failed');
+  await new Promise(resolve => setImmediate(resolve));
   expect(mockSessions[1].close).toHaveBeenCalled();
+});
+
+it('does not join a channel cleared since the recovery scan', async () => {
+  const manager = make();
+  mockActive.mockResolvedValue([play]);
+  mockRead.mockResolvedValueOnce({ revision: 'command:stop', queued: 0, current: null });
+  await manager.recover();
+  expect(mockJoin).not.toHaveBeenCalled();
+});
+
+it('finishes a pending transition before closing a disconnected slot', async () => {
+  const manager = make();
+  await manager.handle(play);
+  await manager.handle({ ...play, channelId: '2' });
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<string>();
+  mockSessions[0].handle.mockImplementationOnce(() => { started.resolve(); return finish.promise; });
+  const pending = manager.handle({ ...play, type: 'pause' });
+  await started.promise;
+  mockConnections[0].emit('disconnected');
+  const closedEarly = mockSessions[0].close.mock.calls.length;
+  finish.resolve('Paused');
+  expect(await pending).toBe('Paused');
+  await manager.handle({ ...play, channelId: '2', type: 'pause' });
+  expect(closedEarly).toBe(0);
+  expect(mockSessions[0].close).toHaveBeenCalledTimes(1);
+  expect(mockSessions[1].close).not.toHaveBeenCalled();
+  manager.close();
+});
+
+it('checks the deadline again after an offline read and skips closed connections', async () => {
+  const manager = make();
+  const cmd = { ...play, type: 'stop', expiresAt: Date.now() + 10000 } as const;
+  mockRead.mockReset().mockImplementationOnce(async () => {
+    Object.assign(cmd, { expiresAt: 1 });
+    return { revision: 'r', queued: 0, current: null };
+  });
+  expect(await manager.handle(cmd)).toMatch(/expired/);
+  expect(mockApply).not.toHaveBeenCalled();
+  const ready = Promise.withResolvers<void>();
+  mockReady.mockReturnValueOnce(ready.promise);
+  await manager.handle(play);
+  manager.close();
+  ready.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(mockConnections[0].subscribe).not.toHaveBeenCalled();
+});
+
+it('releases a moved bot without following it or disrupting another account', async () => {
+  const manager = make();
+  await manager.handle(play);
+  const client = clients[0] as unknown as EventEmitter;
+  const move = (id: string, guild: string, channelId: string) =>
+    client.emit('voiceStateUpdate', {}, { id, guild: { id: guild }, channelId });
+  move('1','b','2');
+  move('2','a','2');
+  move('1','a','1');
+  await new Promise(resolve => setImmediate(resolve));
+  expect(mockSessions[0].close).not.toHaveBeenCalled();
+  move('1','a','2');
+  await new Promise(resolve => setImmediate(resolve));
+  expect(mockSessions[0].close).toHaveBeenCalled();
+  manager.close();
 });

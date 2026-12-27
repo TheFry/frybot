@@ -15,6 +15,7 @@ jest.mock('../../../src/storage/ClipStreams', () => ({
 }));
 
 jest.mock('../../../src/helpers/interactions', () => ({
+  interactions: {},
   addInteraction: jest.fn().mockResolvedValue(undefined as never),
 }));
 

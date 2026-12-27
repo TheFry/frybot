@@ -1,5 +1,5 @@
 import type Redis from 'ioredis';
-import type { Client } from 'discord.js';
+import type { Client, VoiceState } from 'discord.js';
 import { createAudioPlayer, entersState, joinVoiceChannel,
   NoSubscriberBehavior, VoiceConnectionStatus } from '@discordjs/voice';
 import { Mutex } from 'async-mutex';
@@ -35,9 +35,22 @@ export class VoiceManager {
     const connection = joinVoiceChannel({ guildId, channelId, group: client.user!.id,
       adapterCreator: guild.voiceAdapterCreator });
     const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
+    const lost = () => {
+      // A disconnect can arrive during a durable write. Finish the decision
+      // before disposing the session, without disrupting unrelated clients.
+      void this.lock.runExclusive(() => this.release(channelId, slot));
+    };
+    const moved = (_old: VoiceState, state: VoiceState) => {
+      if(state.id === client.user!.id && state.guild.id === guildId && state.channelId !== channelId) {
+        player.pause(true);
+        lost();
+      }
+    };
+    client.on('voiceStateUpdate', moved);
     const slot: Slot = {
       client, guildId,
       destroy: () => {
+        client.off('voiceStateUpdate', moved);
         if(connection.state.status !== VoiceConnectionStatus.Destroyed) connection.destroy();
       },
       session: new PlaybackSession({
@@ -52,14 +65,13 @@ export class VoiceManager {
       })
     };
     this.slots.set(channelId, slot);
-    const lost = () => {
-      if(this.slots.get(channelId) === slot) this.release(channelId, slot);
-    };
     connection.on('error', lost);
     connection.on(VoiceConnectionStatus.Destroyed, lost);
     connection.on(VoiceConnectionStatus.Disconnected, lost);
     void entersState(connection, VoiceConnectionStatus.Ready, 10000).then(() => {
-      if(this.slots.get(channelId) === slot) connection.subscribe(player);
+      if(this.slots.get(channelId) !== slot) return;
+      if(connection.joinConfig.channelId !== channelId) return lost();
+      connection.subscribe(player);
     }).catch(lost);
     return slot;
   }
@@ -70,6 +82,8 @@ export class VoiceManager {
       if(partitionFor(guildId, this.count) !== this.partition) continue;
       await this.lock.runExclusive(async () => {
         if(this.closed || this.slots.has(channelId)) return;
+        const latest = await new PlaylistRepository(this.redis, channelId, guildId, this.lease).read();
+        if(this.closed || (!latest.current && !latest.queued)) return;
         const slot = this.allocate(guildId, channelId);
         if(slot) await slot.session.recover();
       });
