@@ -38,10 +38,10 @@ Run this before every production release.
 
 ## Clip Flow
 
-- [ ] `/clip <YouTube URL>` — modal appears with URL pre-filled, start time, and duration fields
+- [ ] `/clip <YouTube URL>` — select the preview; the modal asks only for start time and duration
 - [ ] Submit modal with valid values — bot processes and returns a trimmed `.mp3` file attachment
 - [ ] `/clip <search query>` — search results appear; "Select Video" button opens the clip modal
-- [ ] Submit with an invalid duration (letters) — bot replies with an error, no file returned
+- [ ] Submit with an invalid time (00:60:00) or duration (letters or over 60 seconds) — bot replies with an error, no file returned
 - [ ] Let the modal time out — bot replies with timeout message
 
 ---
@@ -75,7 +75,8 @@ Run this before every production release.
 
 ## Permissions & Visibility
 
-- [ ] Bot buttons and modals render correctly for other users (not just the command invoker)
+- [ ] A second user cannot select or cancel another user's `/play` or `/clip` buttons; the requester can still continue
+- [ ] Leave or change voice channels before selecting a song or submitting `/play-many` — nothing is queued
 - [ ] Non-admin user can run `/play`, `/skip`, `/stop`, etc.
 - [ ] Bot does not crash or expose errors when it lacks permission to join a voice channel
 

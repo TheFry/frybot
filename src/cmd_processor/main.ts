@@ -23,21 +23,27 @@ client.login(DC_TOKEN)
 
 client.once('clientReady', async () => {
   logConsole({ msg: 'Client logged in!' });
-  await newRedisClient();
-  client.commands = new Collection();
-  loadCommands(client, DC_TOKEN, DC_CLIENT, '../cmd_processor/commands', G_ID);
-  respond();
+  try {
+    await newRedisClient();
+    client.commands = new Collection();
+    await loadCommands(client, DC_TOKEN, DC_CLIENT, '../cmd_processor/commands', G_ID);
+  } catch(err) {
+    logConsole({ msg: `Command processor startup failed: ${err}`, type: LogType.Error });
+    process.exit(1);
+  }
+  client.on('interactionCreate', handleInteraction);
+  void respond();
 });
 
 
-client.on('interactionCreate', async (interaction: Interaction) => {
+async function handleInteraction(interaction: Interaction) {
   if (!interaction.isChatInputCommand()) return;
   await addInteraction(interaction);
   const interactionClient = interaction.client as DiscordClient;
   const command = interactionClient.commands.get(interaction.commandName);
 
   if (!command) {
-    interaction.reply('Command not registered!');
+    await interaction.reply('Command not registered!');
     return;
   }
 
@@ -56,7 +62,7 @@ client.on('interactionCreate', async (interaction: Interaction) => {
       logConsole({ msg: `Error trying to send error ??? - ${err}`, type: LogType.Error });
     }
   }
-});
+}
 
 
 async function respond() {

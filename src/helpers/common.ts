@@ -1,6 +1,5 @@
 import { Client, Snowflake } from 'discord.js';
 import { YTSearchResult } from './youtube';
-import { LogType, logConsole } from './logger';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export class DiscordClient extends Client { commands: any; }
@@ -26,52 +25,22 @@ export const CLIP_QUEUE_KEY =  'frybot:clip-jobs-queue';
 export const INTERACTION_QUEUE_KEY = 'frybot:interaction-queue';
 export const MEDIA_DIR = '/frybot_media';
 
-function usage(missing: string): void {
-  logConsole({ msg: `
-  Missing variable ${missing}
-	Usage: DC_TOKEN=<bot token> \\
-		  DC_CLIENT=<bot client id> \\
-		  G_ID=<bot guild id> \\
-		  YT_TOKEN=<youtube key> \\
-		  MONGO_CONN_STRING=<mongodb conn string> \\
-		  node ${__dirname}/main.js
-	`, type: LogType.Error});
-}
-
 export function checkVars(): void {
-  if (!process.env['DC_TOKEN']) usage('DC_TOKEN');
-  if (!process.env['DC_CLIENT']) usage('DC_CLIENT');
-  if (!process.env['YT_TOKEN']) usage('YT_TOKEN');
-  if (!process.env['G_ID']) usage('G_ID');
+  const required = ['DC_TOKEN', 'DC_CLIENT', 'YT_TOKEN', 'G_ID'];
+  const missing = required.filter(key => !process.env[key]?.trim());
+  if(missing.length) throw new Error(`Missing required environment variables: ${missing.join(', ')}`);
 }
 
+export const MAX_CLIP_SECONDS = 60;
 
-export function timeConverter(time : string): TimeConverterReturn {
-  let hours = '00';
-  let minutes = '00';
-  let seconds = '00';
-
-  const isDigits = (s: string) => /^\d+$/.test(s);
-
+// Accept seconds, MM:SS or HH:MM:SS, but never silently trim from zero.
+export function timeConverter(time: string): TimeConverterReturn | null {
   const parts = time.split(':');
-  if(parts.length === 1 && isDigits(parts[0])) {
-    // SS or S — seconds only
-    seconds = parts[0].padStart(2, '0');
-  } else if(parts.length === 2 && parts.every(isDigits)) {
-    // MM:SS or M:SS
-    minutes = parts[0].padStart(2, '0');
-    seconds = parts[1].padStart(2, '0');
-  } else if(parts.length >= 3 && parts.every(isDigits)) {
-    // HH:MM:SS or H:MM:SS
-    hours = parts[0].padStart(2, '0');
-    minutes = parts[1].padStart(2, '0');
-    seconds = parts[2].padStart(2, '0');
-  }
-  // Invalid input falls through, returning the 00:00:00 defaults
-
-  const str = `${hours}:${minutes}:${seconds}`;
-  const num = Number.parseInt(seconds, 10) + Number.parseInt(minutes, 10) * 60 + Number.parseInt(hours, 10) * 60 * 60;
-  return { str, num };
+  if(parts.length > 3 || !parts.every(part => /^\d{1,2}$/.test(part))) return null;
+  const [seconds, minutes = 0, hours = 0] = parts.reverse().map(Number);
+  if(seconds >= 60 || minutes >= 60) return null;
+  const str = [hours, minutes, seconds].map(n => String(n).padStart(2, '0')).join(':');
+  return { str, num: hours * 3600 + minutes * 60 + seconds };
 }
 
 
