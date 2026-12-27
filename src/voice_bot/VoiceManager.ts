@@ -36,6 +36,7 @@ export class VoiceManager {
       adapterCreator: guild.voiceAdapterCreator });
     const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
     let detached = false;
+    let joined = false;
     let subscription: ReturnType<typeof connection.subscribe>;
     const lost = () => {
       if(detached) return;
@@ -46,9 +47,14 @@ export class VoiceManager {
       void this.lock.runExclusive(() => this.release(channelId, slot));
     };
     const moved = (old: VoiceState, state: VoiceState) => {
-      if(state.id === client.user!.id && state.guild.id === guildId && old.channelId === channelId && state.channelId !== channelId) {
-        lost();
+      if(state.id !== client.user!.id || state.guild.id !== guildId) return;
+      if(state.channelId === channelId) {
+        joined = true;
+        return;
       }
+      // The previous slot may still have a leave in flight for this same
+      // channel. A move to a different channel must always detach audio.
+      if(old.channelId === channelId && (joined || state.channelId !== null)) lost();
     };
     client.on('voiceStateUpdate', moved);
     const slot: Slot = {
@@ -75,6 +81,7 @@ export class VoiceManager {
     void entersState(connection, VoiceConnectionStatus.Ready, 10000).then(() => {
       if(detached || this.slots.get(channelId) !== slot) return;
       if(connection.joinConfig.channelId !== channelId) return lost();
+      joined = true;
       subscription = connection.subscribe(player);
     }).catch(lost);
     return slot;

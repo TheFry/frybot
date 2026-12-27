@@ -214,3 +214,25 @@ it('never subscribes after a move races a pending Ready handshake', async () => 
   expect(mockConnections[0].subscribe).not.toHaveBeenCalled();
   manager.close();
 });
+
+it('ignores a stale leave before a new same-channel join but honors a subsequent kick', async () => {
+  const manager = make();
+  await manager.handle(play);
+  mockSessions[0].stopped = true;
+  await manager.handle({ ...play, type: 'stop' });
+  const ready = Promise.withResolvers<void>();
+  mockReady.mockReturnValueOnce(ready.promise);
+  await manager.handle(play);
+  const bot = clients[0] as unknown as EventEmitter;
+  const update = (from: string | null, to: string | null) => bot.emit('voiceStateUpdate',
+    { channelId: from }, { id: '1', guild: { id: 'a' }, channelId: to });
+  update('1', null);
+  update(null, '1');
+  ready.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(mockConnections[1].subscribe).toHaveBeenCalledTimes(1);
+  update('1', null);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(mockSessions[1].close).toHaveBeenCalledTimes(1);
+  manager.close();
+});
