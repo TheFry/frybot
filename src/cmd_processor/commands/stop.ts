@@ -1,22 +1,10 @@
-import { ChatInputCommandInteraction, GuildMember, SlashCommandBuilder } from 'discord.js';
-import { redisClient } from '../../helpers/redis';
-import { CHANNEL_EVENT_KEY, ChannelEvent } from '../../helpers/common';
+import { ChatInputCommandInteraction, SlashCommandBuilder } from 'discord.js';
+import { control } from '../queue-songs';
 
 const DEBUG = process.env['DEBUG'] === '1';
 
-async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
-  const member = interaction.member as GuildMember;
-  await interaction.reply('Clearing the queue');
-  if(!member.voice.channelId) {
-    interaction.editReply('You need to be in a voice channel to run this command');
-    return;
-  }
-  
-  await redisClient?.publish(CHANNEL_EVENT_KEY, JSON.stringify({
-    type: 'stop',
-    channelId: member.voice.channelId,
-    interactionId: interaction.id
-  } as ChannelEvent));
+function execute(interaction: ChatInputCommandInteraction) {
+  return control(interaction, 'stop', 'Clearing the queue');
 }
 
 const command = new SlashCommandBuilder()

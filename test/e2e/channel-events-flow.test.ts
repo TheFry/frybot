@@ -1,83 +1,40 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
-import { ChatInputCommandInteraction } from 'discord.js';
-import { Redis } from 'ioredis';
-import { newClient } from '../../src/helpers/redis';
-import { CHANNEL_EVENT_KEY, ChannelEvent } from '../../src/helpers/common';
+import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
+import type { ChatInputCommandInteraction } from 'discord.js';
+import { consumeCommands, VoiceCommand } from '../../src/storage/CommandStream';
 import { createMockInteraction } from '../__mocks__/discord-interaction';
+import { cleanupCommands, commandClient } from '../__fixtures__/command-client';
 
-const REDIS_URL = process.env['VALKEY_URL'] || process.env['REDIS_URL'] || 'redis://localhost:6379';
-const TEST_CHANNEL_ID = 'e2e-test-channel-events';
+const mockClient = commandClient();
+jest.mock('../../src/helpers/redis', () => ({ redisClient: mockClient }));
 
-// Use real Redis for publishing
- 
-const skipCommand = require('../../src/cmd_processor/commands/skip') as {
-  execute: (interaction: ChatInputCommandInteraction) => Promise<void>;
-};
-const pauseCommand = require('../../src/cmd_processor/commands/pause') as {
-  execute: (interaction: ChatInputCommandInteraction) => Promise<void>;
-};
-const stopCommand = require('../../src/cmd_processor/commands/stop') as {
-  execute: (interaction: ChatInputCommandInteraction) => Promise<void>;
-};
-const unpauseCommand = require('../../src/cmd_processor/commands/unpause') as {
-  execute: (interaction: ChatInputCommandInteraction) => Promise<void>;
-};
-const replayCommand = require('../../src/cmd_processor/commands/replay') as {
-  execute: (interaction: ChatInputCommandInteraction) => Promise<void>;
-};
+const controller = new AbortController();
+const received: VoiceCommand[] = [];
+const types = ['pause', 'unpause', 'skip', 'replay', 'stop'];
+let worker: Promise<void>;
 
-describe('E2E: Channel events flow', () => {
-  let client: Redis;
-  let subscriber: Redis;
-  let receivedEvents: ChannelEvent[];
+beforeAll(() => {
+  process.env.VOICE_PARTITIONS = '1';
+  worker = consumeCommands(mockClient, 0, async cmd => {
+    received.push(cmd);
+    return 'Applied ' + cmd.type;
+  }, controller.signal);
+});
 
-  beforeAll(async () => {
-    client = await newClient(REDIS_URL);
-    subscriber = client.duplicate();
-    receivedEvents = [];
+afterAll(async () => {
+  controller.abort();
+  await worker;
+  await cleanupCommands(mockClient, ...types.map(type => 'commands:{0}:request-' + type));
+});
 
-    await subscriber.subscribe(CHANNEL_EVENT_KEY);
-    subscriber.on('message', (_channel: string, message: string) => {
-      try {
-        receivedEvents.push(JSON.parse(message) as ChannelEvent);
-      } catch {
-        // ignore parse errors
-      }
-    });
-
-    // Give subscriber time to connect
-    await new Promise(resolve => setTimeout(resolve, 100));
+it.each(types)('routes /%s through the stream and reports the worker result', async type => {
+  const { execute } = require('../../src/cmd_processor/commands/' + type) as {
+    execute: (interaction: ChatInputCommandInteraction) => Promise<void>;
+  };
+  const interaction = createMockInteraction({ id: 'request-' + type, channelId: 'channel', guildId: 'guild' });
+  await execute(interaction);
+  expect(received.at(-1)).toMatchObject({
+    type, channelId: 'channel', guildId: 'guild', interactionId: interaction.id,
   });
-
-  beforeEach(() => {
-    receivedEvents = [];
-  });
-
-  afterAll(async () => {
-    await subscriber.unsubscribe();
-    subscriber.disconnect();
-    client.disconnect();
-  });
-
-  const commandTests = [
-    { name: 'skip', command: skipCommand, eventType: 'skip' },
-    { name: 'pause', command: pauseCommand, eventType: 'pause' },
-    { name: 'stop', command: stopCommand, eventType: 'stop' },
-    { name: 'unpause', command: unpauseCommand, eventType: 'unpause' },
-    { name: 'replay', command: replayCommand, eventType: 'replay' },
-  ];
-
-  it.each(commandTests)('$name command publishes $eventType event to Redis', async ({ command, eventType }) => {
-    const interaction = createMockInteraction({ channelId: TEST_CHANNEL_ID });
-    await command.execute(interaction);
-
-    // Wait for pub/sub message to arrive
-    await new Promise(resolve => setTimeout(resolve, 50));
-
-    expect(receivedEvents.length).toBeGreaterThanOrEqual(1);
-    const event = receivedEvents.find(e => e.type === eventType);
-    expect(event).toBeDefined();
-    expect(event?.channelId).toBe(TEST_CHANNEL_ID);
-    expect(event?.type).toBe(eventType);
-  });
+  expect(interaction.editReply).toHaveBeenCalledWith('Applied ' + type);
+  expect(await mockClient.xlen('commands:{0}')).toBe(0);
 });

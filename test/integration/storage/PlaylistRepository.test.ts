@@ -10,7 +10,7 @@ const channels: string[] = [];
 function session() {
   const id = randomUUID();
   channels.push(id);
-  return { id, repo: new PlaylistRepository(client, id) };
+  return { id, repo: new PlaylistRepository(client, id, 'guild') };
 }
 const tracks: Track[] = ['A', 'B', 'C'].map(id => ({ id, title: id, audio: { type: 'youtube', videoId: id } }));
 beforeAll(async () => { client = await newClient(); });
@@ -47,14 +47,14 @@ it('fences an old callback and duplicate stop after new work arrives', async () 
   await repo.apply('new', 'stop', { action: 'append', tracks: [tracks[2]] });
   expect((await repo.apply('idle', 'b', { action: 'advance' })).status).toBe('conflict');
   expect(await repo.apply('stop', 'b', { action: 'stop' })).toEqual({
-    status: 'duplicate', revision: 'new', queued: 1, current: null
+    status: 'duplicate', revision: 'new', queued: 1, current: null, paused: false, generation: ''
   });
 });
 
 it('recovers a committed advance after a dropped reply without removing B', async () => {
   const { id, repo } = session();
   const observer = client.duplicate();
-  const replacement = new PlaylistRepository(observer, id);
+  const replacement = new PlaylistRepository(observer, id, 'guild');
   try {
     await repo.apply('enqueue', 'initial', { action: 'append', tracks });
     await observer.ping();
@@ -72,5 +72,43 @@ it('recovers a committed advance after a dropped reply without removing B', asyn
       .toMatchObject({ current: tracks[1], queued: 1 });
   } finally {
     observer.disconnect();
+  }
+});
+
+it('discovers queued and current tracks but not drained or stopped sessions, and persists pause', async () => {
+  const { repo, id } = session();
+  const active = async () => (await PlaylistRepository.active(client)).filter(item => item.channelId === id);
+  const expected = [{ channelId: id, guildId: 'guild' }];
+  await repo.apply('add', 'initial', { action: 'append', tracks: [tracks[0], tracks[0]] });
+  expect(await active()).toEqual(expected);
+  await repo.apply('start', 'add', { action: 'advance' });
+  await repo.apply('pause', 'start', { action: 'pause' });
+  expect(await repo.read()).toMatchObject({ paused: true, generation: 'start', current: tracks[0] });
+  await repo.apply('resume', 'pause', { action: 'unpause' });
+  expect(await repo.apply('another', 'resume', { action: 'advance' }))
+    .toMatchObject({ paused: false, generation: 'another', current: tracks[0], queued: 0 });
+  expect(await active()).toEqual(expected);
+  await repo.apply('end', 'another', { action: 'advance' });
+  expect(await active()).toEqual([]);
+  await repo.apply('again', 'end', { action: 'append', tracks: [tracks[0]] });
+  await repo.apply('stop', 'again', { action: 'stop' });
+  expect(await active()).toEqual([]);
+});
+
+it('checks the lease atomically before mutation, including redelivery after ownership changes', async () => {
+  const { id } = session();
+  const key = 'lease:' + id;
+  const repo = new PlaylistRepository(client, id, 'guild', { key, token: 'owner' });
+  const change = { action: 'append', tracks } as const;
+  try {
+    await expect(repo.apply('append', 'initial', change)).rejects.toThrow('Playback lease lost');
+    await client.set(key, 'owner');
+    expect(await repo.apply('append', 'initial', change)).toMatchObject({ status: 'applied', queued: 3 });
+    await client.set(key, 'other');
+    await expect(repo.apply('append', 'initial', change)).rejects.toThrow('Playback lease lost');
+    await expect(repo.apply('stop', 'append', { action: 'stop' })).rejects.toThrow('Playback lease lost');
+    expect(await repo.read()).toMatchObject({ revision: 'append', queued: 3 });
+  } finally {
+    await client.del(key);
   }
 });

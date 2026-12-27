@@ -3,21 +3,9 @@ import { ChatInputCommandInteraction } from 'discord.js';
 import { createMockInteraction, createMockModalSubmission } from '../../__mocks__/discord-interaction';
 import { mockYTSearchResults } from '../../__fixtures__/playlist-entries';
 
-const mockAddSong = jest.fn().mockResolvedValue([] as never);
-const mockSetnx = jest.fn().mockResolvedValue(1 as never);
-const mockCheckIfWatched = jest.fn().mockResolvedValue(undefined as never);
-
-jest.mock('../../../src/helpers/redis', () => ({
-  redisClient: {
-    setnx: mockSetnx,
-    checkIfWatched: mockCheckIfWatched,
-  },
-  newClient: jest.fn(),
-}));
-
-jest.mock('../../../src/helpers/playlist', () => ({
-  addSong: mockAddSong,
-}));
+const mockSend = jest.fn().mockResolvedValue('Worker confirmed.' as never);
+jest.mock('../../../src/helpers/redis', () => ({ redisClient: {} }));
+jest.mock('../../../src/storage/CommandStream', () => ({ sendCommand: mockSend }));
 
 jest.mock('../../../src/helpers/youtube', () => ({
   list: jest.fn().mockResolvedValue(mockYTSearchResults.slice(0, 2) as never),
@@ -45,7 +33,7 @@ describe('play-many command', () => {
     expect(interaction.reply).toHaveBeenCalledWith('You must be in a voice channel to play music!');
     expect(interaction.editReply).not.toHaveBeenCalled();
     expect(interaction.showModal).not.toHaveBeenCalled();
-    expect(mockAddSong).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it('enqueues songs when modal has valid YouTube URLs', async () => {
@@ -71,11 +59,14 @@ describe('play-many command', () => {
     expect(filter({ customId: 'wrong', user: interaction.user })).toBe(false);
     expect(filter({ customId, user: interaction.user })).toBe(true);
     expect(yt.list).toHaveBeenCalledWith(['abc12345678', 'def45678901'], 'video', process.env['YT_TOKEN']);
-    expect(mockAddSong).toHaveBeenCalled();
-    expect(mockSetnx).toHaveBeenCalledWith('discord:channel:12345:guild-id', '99999');
-    expect(mockSetnx.mock.invocationCallOrder[0]).toBeLessThan(mockAddSong.mock.invocationCallOrder[0]);
-    expect(mockAddSong.mock.invocationCallOrder[0]).toBeLessThan(mockCheckIfWatched.mock.invocationCallOrder[0]);
-    expect(modalSubmission.editReply).toHaveBeenLastCalledWith('Queued 2 of 2 songs.');
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledWith({}, {
+      type: 'play', channelId: '12345', guildId: '99999', interactionId: interaction.id,
+      tracks: mockYTSearchResults.slice(0, 2).map((video, index) => ({
+        id: interaction.id + ':' + index, title: video.name, audio: { type: 'youtube', videoId: video.id },
+      })),
+    });
+    expect(modalSubmission.editReply).toHaveBeenLastCalledWith('Worker confirmed.');
   });
 
   it.each(['modal', 'metadata'])('refuses to queue if the requester leaves during %s', async stage => {
@@ -96,8 +87,7 @@ describe('play-many command', () => {
     await execute(interaction);
     if(stage === 'modal') expect(yt.list).not.toHaveBeenCalled();
     expect(submission.editReply).toHaveBeenLastCalledWith(expect.stringContaining('voice channel changed'));
-    expect(mockAddSong).not.toHaveBeenCalled();
-    expect(mockSetnx).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it('rejects non-guild interactions before opening a modal', async () => {
@@ -122,27 +112,14 @@ describe('play-many command', () => {
     yt.list.mockResolvedValueOnce([] as never);
     const submission = await submitTwoLinks();
     expect(submission.editReply).toHaveBeenLastCalledWith('No videos found. Check the links or try again later.');
-    expect(mockSetnx).not.toHaveBeenCalled();
-    expect(mockAddSong).not.toHaveBeenCalled();
-    expect(mockCheckIfWatched).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it('does not notify a voice bot when every enqueue fails', async () => {
-    mockAddSong.mockResolvedValueOnce([{ content: 'Error 1' }, { content: 'Error 2' }] as never);
+  it('reports rejection without retrying or claiming any additions', async () => {
+    mockSend.mockResolvedValueOnce('Queue full.' as never);
     const submission = await submitTwoLinks();
-    expect(submission.editReply).toHaveBeenLastCalledWith('Error adding songs');
-    expect(mockCheckIfWatched).not.toHaveBeenCalled();
-  });
-
-  it('notifies after partial enqueue and discloses a failed notification without retrying', async () => {
-    mockAddSong.mockResolvedValueOnce([{ content: 'Error 2' }] as never);
-    mockCheckIfWatched.mockRejectedValueOnce(new Error('Redis down') as never);
-    const submission = await submitTwoLinks();
-    expect(mockAddSong).toHaveBeenCalledTimes(1);
-    expect(mockCheckIfWatched).toHaveBeenCalledTimes(1);
-    expect(submission.editReply).toHaveBeenLastCalledWith(
-      'Queued 1 of 2 songs. Could not notify the voice bot; playback may be delayed.'
-    );
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(submission.editReply).toHaveBeenLastCalledWith('Queue full.');
   });
 
   it('counts missing metadata against the original request even when list consumes its input', async () => {
@@ -151,8 +128,8 @@ describe('play-many command', () => {
       return Promise.resolve(mockYTSearchResults.slice(0, 1));
     });
     const submission = await submitTwoLinks();
-    expect(mockCheckIfWatched).toHaveBeenCalledTimes(1);
-    expect(submission.editReply).toHaveBeenLastCalledWith('Queued 1 of 2 songs.');
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(submission.editReply).toHaveBeenLastCalledWith('Unavailable videos: 1 skipped.\nWorker confirmed.');
   });
 
   it('reports bad links alongside valid ones', async () => {
@@ -191,7 +168,7 @@ describe('play-many command', () => {
     await execute(interaction);
 
     expect(modalSubmission.editReply).toHaveBeenCalledWith('No valid links provided');
-    expect(mockAddSong).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
   it('handles modal timeout', async () => {
@@ -200,11 +177,11 @@ describe('play-many command', () => {
 
     await execute(interaction);
 
-    expect(mockAddSong).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it('logs error and replies when addSong throws', async () => {
-    mockAddSong.mockRejectedValueOnce(new Error('redis down') as never);
+  it('logs error and replies when submission fails', async () => {
+    mockSend.mockRejectedValueOnce(new Error('redis down') as never);
 
     const validLinks = 'https://www.youtube.com/watch?v=abc12345678';
     const modalSubmission = createMockModalSubmission({});
@@ -217,7 +194,7 @@ describe('play-many command', () => {
 
     const { logConsole } = require('../../../src/helpers/logger') as { logConsole: ReturnType<typeof jest.fn> };
     expect(logConsole).toHaveBeenCalled();
-    expect(modalSubmission.editReply).toHaveBeenCalledWith('Error adding songs');
+    expect(modalSubmission.editReply).toHaveBeenCalledWith(expect.stringContaining('Could not confirm'));
   });
 });
 
