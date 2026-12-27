@@ -35,14 +35,18 @@ export class VoiceManager {
     const connection = joinVoiceChannel({ guildId, channelId, group: client.user!.id,
       adapterCreator: guild.voiceAdapterCreator });
     const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
+    let detached = false;
+    let subscription: ReturnType<typeof connection.subscribe>;
     const lost = () => {
+      if(detached) return;
+      detached = true;
+      subscription?.unsubscribe();
       // A disconnect can arrive during a durable write. Finish the decision
       // before disposing the session, without disrupting unrelated clients.
       void this.lock.runExclusive(() => this.release(channelId, slot));
     };
-    const moved = (_old: VoiceState, state: VoiceState) => {
-      if(state.id === client.user!.id && state.guild.id === guildId && state.channelId !== channelId) {
-        player.pause(true);
+    const moved = (old: VoiceState, state: VoiceState) => {
+      if(state.id === client.user!.id && state.guild.id === guildId && old.channelId === channelId && state.channelId !== channelId) {
         lost();
       }
     };
@@ -69,9 +73,9 @@ export class VoiceManager {
     connection.on(VoiceConnectionStatus.Destroyed, lost);
     connection.on(VoiceConnectionStatus.Disconnected, lost);
     void entersState(connection, VoiceConnectionStatus.Ready, 10000).then(() => {
-      if(this.slots.get(channelId) !== slot) return;
+      if(detached || this.slots.get(channelId) !== slot) return;
       if(connection.joinConfig.channelId !== channelId) return lost();
-      connection.subscribe(player);
+      subscription = connection.subscribe(player);
     }).catch(lost);
     return slot;
   }

@@ -14,10 +14,14 @@ export interface DiscordResponse {
 export const INTERACTION_TIMEOUT = 825_000; // 75 seconds before Discord expiry.
 export const interactions: Record<Snowflake, BaseInteraction> = Object.create(null);
 
+const delivering = new WeakMap<BaseInteraction, Promise<void>>();
+
 export async function addInteraction(interaction: BaseInteraction, clip = false) {
   interactions[interaction.id] = interaction;
   const timeout = Math.max(0, interaction.createdTimestamp + INTERACTION_TIMEOUT - Date.now());
-  setTimeout(() => {
+  setTimeout(async () => {
+    const pending = delivering.get(interaction);
+    if(pending) await pending.catch(() => {});
     if(interactions[interaction.id] !== interaction) return;
     delete interactions[interaction.id];
     if(clip && interaction.isModalSubmit()) {
@@ -65,14 +69,27 @@ export async function deliverResponse(response: unknown, finalAttempt = false) {
     throw new Error('Invalid interaction response');
   }
   const interaction = interactions[interactionId];
-  if(!interaction || !(interaction.isChatInputCommand() || interaction.isModalSubmit())) return;
+  if(!interaction) return;
 
-  // Replace, don't append, attachments on a replay after an ambiguous HTTP result.
+  const pending = delivering.get(interaction);
+  if(pending) return pending;
+  const task = edit();
+  delivering.set(interaction, task);
   try {
-    await interaction.editReply({ content, attachments: [], files: await Promise.all(files.map(attachment)) });
-  } catch(err) {
-    if(!finalAttempt) throw err;
-    await interaction.editReply('Could not deliver your clip. Please try again.');
+    await task;
+    delete interactions[interactionId];
+  } finally {
+    delivering.delete(interaction);
   }
-  delete interactions[interactionId];
+
+  async function edit() {
+    if(!interaction.isChatInputCommand() && !interaction.isModalSubmit()) return;
+    // Replace, don't append, attachments on a replay after an ambiguous HTTP result.
+    try {
+      await interaction.editReply({ content, attachments: [], files: await Promise.all(files.map(attachment)) });
+    } catch(err) {
+      if(!finalAttempt) throw err;
+      await interaction.editReply('Could not deliver your clip. Please try again.');
+    }
+  }
 }

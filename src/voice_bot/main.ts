@@ -1,3 +1,4 @@
+import { logConsole, LogType } from '../helpers/logger';
 import { once } from 'node:events';
 import { Client, GatewayIntentBits } from 'discord.js';
 import { newClient } from '../helpers/redis';
@@ -59,6 +60,6 @@ async function run() {
 }
 
 void run().catch(() => {
-  console.error('Voice manager failed. Check client tokens, partition ownership and Valkey availability.');
+  logConsole({ msg: 'Voice manager failed. Check client tokens, partition ownership and Valkey availability.', type: LogType.Error });
   process.exit(1);
 });

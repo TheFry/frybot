@@ -21,7 +21,8 @@ class FakeSession {
 }
 class FakeConnection extends EventEmitter {
   state = { status: 'ready' };
-  subscribe = jest.fn();
+  unsubscribe = jest.fn();
+  subscribe = jest.fn(() => ({ unsubscribe: this.unsubscribe }));
   destroy = jest.fn();
   constructor(public joinConfig: {channelId: string}) { super(); mockConnections.push(this); }
 }
@@ -175,14 +176,41 @@ it('releases a moved bot without following it or disrupting another account', as
   await manager.handle(play);
   const client = clients[0] as unknown as EventEmitter;
   const move = (id: string, guild: string, channelId: string) =>
-    client.emit('voiceStateUpdate', {}, { id, guild: { id: guild }, channelId });
+    client.emit('voiceStateUpdate', { channelId: '1' }, { id, guild: { id: guild }, channelId });
   move('1','b','2');
   move('2','a','2');
   move('1','a','1');
   await new Promise(resolve => setImmediate(resolve));
   expect(mockSessions[0].close).not.toHaveBeenCalled();
   move('1','a','2');
+  expect(mockConnections[0].unsubscribe).toHaveBeenCalledTimes(1);
   await new Promise(resolve => setImmediate(resolve));
   expect(mockSessions[0].close).toHaveBeenCalled();
+  manager.close();
+});
+
+it('ignores the previous channel leave after reallocating the same bot', async () => {
+  const manager = make();
+  await manager.handle(play);
+  mockSessions[0].stopped = true;
+  await manager.handle({ ...play, type: 'stop' });
+  await manager.handle({ ...play, channelId: '2' });
+  const bot = clients[0] as unknown as EventEmitter;
+  bot.emit('voiceStateUpdate', { channelId: '1' }, { id: '1', guild: { id: 'a' }, channelId: null });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(mockSessions[1].close).not.toHaveBeenCalled();
+  manager.close();
+});
+
+it('never subscribes after a move races a pending Ready handshake', async () => {
+  const manager = make();
+  const ready = Promise.withResolvers<void>();
+  mockReady.mockReturnValueOnce(ready.promise);
+  await manager.handle(play);
+  (clients[0] as unknown as EventEmitter).emit('voiceStateUpdate', { channelId: '1' },
+    { id: '1', guild: { id: 'a' }, channelId: '2' });
+  ready.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(mockConnections[0].subscribe).not.toHaveBeenCalled();
   manager.close();
 });

@@ -187,3 +187,20 @@ it('reports an outstanding clip timeout but leaves completed interactions alone'
     jest.useRealTimers();
   }
 });
+
+it('does not overwrite a clip edit that completes across its deadline', async () => {
+  jest.useFakeTimers();
+  const pending = Promise.withResolvers<void>();
+  const editReply = jest.fn(() => pending.promise);
+  try {
+    await addInteraction({ id: 'slow', createdTimestamp: Date.now(), isChatInputCommand: () => false,
+      isModalSubmit: () => true, editReply } as unknown as BaseInteraction, true);
+    const delivered = deliverResponse({ interactionId: 'slow', content: 'Done' });
+    await jest.advanceTimersByTimeAsync(825000);
+    pending.resolve();
+    await delivered;
+    expect(editReply).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
