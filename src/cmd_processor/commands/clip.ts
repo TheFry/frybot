@@ -13,9 +13,9 @@ import { SlashCommandBuilder,
 
 import { videoId } from '../youtube-link';
 import * as yt from '../../helpers/youtube';
-import { enqueue } from '../../helpers/message_queue';
+import { enqueueClip } from '../../storage/ClipStreams';
 import { addInteraction } from '../../helpers/interactions';
-import { CLIP_QUEUE_KEY, ClipJob, MAX_CLIP_SECONDS, timeConverter, TimeConverterReturn } from '../../helpers/common';
+import { ClipJob, MAX_CLIP_SECONDS, timeConverter, TimeConverterReturn } from '../../helpers/common';
 import { randomBytes } from 'crypto';
 import { logConsole, LogType } from '../../helpers/logger';
 
@@ -164,9 +164,9 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
     interactionId: modalData.interaction.id
   };
   
-  const res = (await enqueue(CLIP_QUEUE_KEY, [job]))[0];
-  const pushed = res?.status?.listPush;
-  if(res?.error || res?.status?.jsonSet !== 'OK' || typeof pushed !== 'number' || pushed < 1) {
+  try {
+    await enqueueClip(job, modalData.interaction.createdTimestamp);
+  } catch {
     logConsole({ msg: 'Error adding clip job to the processing queue', type: LogType.Error });
     await modalData.interaction.editReply('Failed adding clip job to the processing queue.');
   }

@@ -3,15 +3,15 @@ import { ChatInputCommandInteraction } from 'discord.js';
 import { createMockInteraction, createMockButtonInteraction, createMockMessage, createMockModalSubmission } from '../../__mocks__/discord-interaction';
 import { mockYTSearchResults } from '../../__fixtures__/playlist-entries';
 
-const mockEnqueue = jest.fn().mockResolvedValue([{ status: { jsonSet: 'OK', listPush: 1 } }] as never);
+const mockEnqueue = jest.fn<(...args: unknown[]) => Promise<void>>();
 
 jest.mock('../../../src/helpers/redis', () => ({
   redisClient: null,
   newClient: jest.fn(),
 }));
 
-jest.mock('../../../src/helpers/message_queue', () => ({
-  enqueue: mockEnqueue,
+jest.mock('../../../src/storage/ClipStreams', () => ({
+  enqueueClip: mockEnqueue,
 }));
 
 jest.mock('../../../src/helpers/interactions', () => ({
@@ -71,12 +71,11 @@ describe('clip command', () => {
       expect(filter({ customId, user: interaction.user })).toBe(true);
 
       expect(mockEnqueue).toHaveBeenCalledWith(
-        'frybot:clip-jobs-queue',
-        [expect.objectContaining({
+        expect.objectContaining({
           video: expect.objectContaining({ id: 'dQw4w9WgXcQ' }),
           startTime: '00:00:00',
           duration: 10,
-        })]
+        }), modalSubmission.createdTimestamp
       );
     });
 
@@ -156,10 +155,9 @@ describe('clip command', () => {
 
       expect(yt.search).toHaveBeenCalledWith('test search', 5, 'video', process.env['YT_TOKEN']);
       expect(mockEnqueue).toHaveBeenCalledWith(
-        'frybot:clip-jobs-queue',
-        [expect.objectContaining({
+        expect.objectContaining({
           duration: 15,
-        })]
+        }), modalSubmission.createdTimestamp
       );
     });
 
@@ -258,7 +256,7 @@ describe('clip command', () => {
     });
 
     it('logs and replies with error when enqueue fails', async () => {
-      mockEnqueue.mockResolvedValueOnce([{ error: 'queue full' }] as never);
+      mockEnqueue.mockRejectedValueOnce(new Error('queue full'));
       const mockMsg = createMockMessage();
       const btnInteraction = createMockButtonInteraction('select', 'Select');
       mockMsg.awaitMessageComponent.mockResolvedValue(btnInteraction as never);
@@ -370,9 +368,9 @@ describe('clip command', () => {
       expect(mockEnqueue).toHaveBeenCalled();
     });
 
-    it.each([undefined, { status: { jsonSet: 'OK', listPush: { err: 'failed' } } }])(
+    it.each(['timeout', 'connection closed'])(
       'reports an incomplete enqueue: %j', async result => {
-      mockEnqueue.mockResolvedValueOnce([result] as never);
+      mockEnqueue.mockRejectedValueOnce(new Error(result));
 
       const mockMsg = createMockMessage();
       const btnInteraction = createMockButtonInteraction('select', 'Select');

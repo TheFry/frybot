@@ -1,9 +1,9 @@
 import loadCommands from '../helpers/load-commands';
 import { Client, Collection, GatewayIntentBits, Interaction } from 'discord.js';
-import { checkVars, DiscordClient, INTERACTION_QUEUE_KEY } from '../helpers/common';
-import { addInteraction, deliverResponse, DiscordResponse } from '../helpers/interactions';
+import { checkVars, DiscordClient } from '../helpers/common';
+import { addInteraction, deliverResponse } from '../helpers/interactions';
 import { newClient as newRedisClient } from '../helpers/redis';
-import { dequeue } from '../helpers/message_queue';
+import { ClipStreams } from '../storage/ClipStreams';
 import { LogType, logConsole } from '../helpers/logger';
 
 checkVars();
@@ -24,15 +24,15 @@ client.login(DC_TOKEN)
 client.once('clientReady', async () => {
   logConsole({ msg: 'Client logged in!' });
   try {
-    await newRedisClient();
+    const redis = await newRedisClient();
     client.commands = new Collection();
     await loadCommands(client, DC_TOKEN, DC_CLIENT, '../cmd_processor/commands', G_ID);
+    client.on('interactionCreate', handleInteraction);
+    void new ClipStreams(redis, 'responses').watch(deliverResponse);
   } catch(err) {
     logConsole({ msg: `Command processor startup failed: ${err}`, type: LogType.Error });
     process.exit(1);
   }
-  client.on('interactionCreate', handleInteraction);
-  void respond();
 });
 
 
@@ -60,30 +60,6 @@ async function handleInteraction(interaction: Interaction) {
       }
     } catch(err) {
       logConsole({ msg: `Error trying to send error ??? - ${err}`, type: LogType.Error });
-    }
-  }
-}
-
-
-async function respond() {
-  const watch = true;
-
-  while(watch) {
-    const res = (await dequeue(INTERACTION_QUEUE_KEY, 1, 0))[0];
-    if(res && res.error) {
-      logConsole({ msg: `Error dequeueing from interaction queue - ${res.error}`, type: LogType.Error });
-      continue;
-    }
-
-    if(!res.message) {
-      logConsole({ msg: 'Error dequeueing from interaction queue - no message object', type: LogType.Error });
-      continue;
-    }
-
-    try {
-      await deliverResponse(res.message as DiscordResponse);
-    } catch(err) {
-      logConsole({ msg: `Interaction reply error - ${err}`, type: LogType.Error });
     }
   }
 }
