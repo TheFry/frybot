@@ -1,5 +1,5 @@
 local response = {}
-response[1] = redis.pcall('JSON.SET', KEYS[2], '.', ARGV[2])
+response[1] = redis.pcall('SET', KEYS[2], ARGV[2])
 
 if response[1]['err'] ~= nil then
   redis.log(redis.LOG_WARNING, response[1]['err'])

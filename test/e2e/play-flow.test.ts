@@ -7,7 +7,7 @@ import { dequeue } from '../../src/helpers/message_queue';
 import { createMockInteraction, createMockButtonInteraction, createMockMessage } from '../__mocks__/discord-interaction';
 import { mockYTSearchResults } from '../__fixtures__/playlist-entries';
 
-const REDIS_URL = process.env['REDIS_URL'] || 'redis://localhost:6379';
+const REDIS_URL = process.env['VALKEY_URL'] || process.env['REDIS_URL'] || 'redis://localhost:6379';
 const TEST_CHANNEL_ID = 'e2e-test-channel-play';
 const TEST_GUILD_ID = 'e2e-test-guild-play';
 const QUEUE_KEY = `discord:channel:${TEST_CHANNEL_ID}:queue`;

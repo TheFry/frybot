@@ -13,7 +13,7 @@ it('registers both queue scripts on the active connection and logs connection fa
   const client = await newClient();
   expect(client).toBe(redisClient);
   expect(connection.defineCommand).toHaveBeenCalledWith('enqueue', {
-    numberOfKeys: 2, lua: expect.stringContaining('JSON.SET'),
+    numberOfKeys: 2, lua: expect.stringContaining("redis.pcall('SET',"),
   });
   expect(connection.defineCommand).toHaveBeenCalledWith('checkIfWatched', {
     numberOfKeys: 2, lua: expect.stringContaining('SISMEMBER'),

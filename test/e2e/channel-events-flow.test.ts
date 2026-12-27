@@ -5,7 +5,7 @@ import { newClient } from '../../src/helpers/redis';
 import { CHANNEL_EVENT_KEY, ChannelEvent } from '../../src/helpers/common';
 import { createMockInteraction } from '../__mocks__/discord-interaction';
 
-const REDIS_URL = process.env['REDIS_URL'] || 'redis://localhost:6379';
+const REDIS_URL = process.env['VALKEY_URL'] || process.env['REDIS_URL'] || 'redis://localhost:6379';
 const TEST_CHANNEL_ID = 'e2e-test-channel-events';
 
 // Use real Redis for publishing

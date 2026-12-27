@@ -105,7 +105,7 @@ export async function dequeue(queueKey: string, count: number, timeout?: number,
     let res; 
     try {
       res = await redisClient?.multi()
-        .call('JSON.GET', entryKey)
+        .get(entryKey)
         .del(entryKey)
         .exec();
     } catch(err) {
@@ -122,7 +122,7 @@ export async function dequeue(queueKey: string, count: number, timeout?: number,
       const delErr = res[1][0];
       let errorString = '';
 
-      if(jsonErr) errorString += `dequeue JSON.GET error for entryKey ${entryKey} - ${jsonErr}\n`;
+      if(jsonErr) errorString += `dequeue GET error for entryKey ${entryKey} - ${jsonErr}\n`;
       if(delErr) errorString += `dequeue del error for entryKey ${entryKey} - ${delErr}`;
 
       let message;

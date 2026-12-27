@@ -3,7 +3,7 @@ import { readFileSync } from 'fs';
 import { Snowflake } from 'discord.js';
 import {  LogType, logConsole } from './logger';
 
-const REDIS_URL = process.env['REDIS_URL'] || 'redis://localhost:6379';
+const VALKEY_URL = process.env['VALKEY_URL'] || process.env['REDIS_URL'] || 'redis://localhost:6379';
 const REDIS_SCRIPT_DIR = './redis_scripts';
 
 declare module 'ioredis' {
@@ -28,8 +28,8 @@ declare module 'ioredis' {
 
 export let redisClient: Redis | null = null;
 
-export async function newClient(url: string = REDIS_URL) {
-  const newClient = new Redis(url);
+export async function newClient(url: string = VALKEY_URL) {
+  const newClient = new Redis(url, { keyPrefix: 'frybot:v2:' });
 
   newClient.defineCommand('enqueue', {
     numberOfKeys: 2,

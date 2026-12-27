@@ -28,7 +28,7 @@ const { enqueue, dequeue } = require('../../../src/helpers/message_queue') as ty
 describe('message_queue unit', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockMulti.mockReturnValue({ call: jest.fn().mockReturnThis(), del: jest.fn().mockReturnThis(), exec: mockMultiExec });
+    mockMulti.mockReturnValue({ get: jest.fn().mockReturnThis(), del: jest.fn().mockReturnThis(), exec: mockMultiExec });
   });
 
   describe('enqueue', () => {
@@ -186,7 +186,7 @@ describe('message_queue unit', () => {
         [null, 1],
       ] as never);
       const result = await dequeue('q', 1);
-      expect(result[0].error).toContain('JSON.GET error');
+      expect(result[0].error).toContain('GET error');
     });
 
     it('includes delErr in error string when exec returns del error', async () => {
@@ -206,7 +206,7 @@ describe('message_queue unit', () => {
         [new Error('del failed'), 1],
       ] as never);
       const result = await dequeue('q', 1);
-      expect(result[0].error).toContain('JSON.GET error');
+      expect(result[0].error).toContain('GET error');
       expect(result[0].error).toContain('JSON parse error');
     });
   });

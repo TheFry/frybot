@@ -7,7 +7,7 @@ import { hasProperties } from '../../../src/helpers/common';
 
 const messageCases = [1, 3, 5, 10];
 const queueKey = 'test_queue';
-const REDIS_URL = process.env['REDIS_URL'] || 'redis://redis.service.consul:6379';
+const REDIS_URL = process.env['VALKEY_URL'] || process.env['REDIS_URL'] || 'redis://localhost:6379';
 
 describe('Message Queue Tests', () => {
   let client: Redis;

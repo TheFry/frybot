@@ -14,7 +14,7 @@ import { dequeue, enqueue } from '../../src/helpers/message_queue';
 import { CLIP_QUEUE_KEY, INTERACTION_QUEUE_KEY, ClipJob } from '../../src/helpers/common';
 import { DiscordResponse } from '../../src/helpers/interactions';
 
-const REDIS_URL = process.env['REDIS_URL'] || 'redis://localhost:6379';
+const REDIS_URL = process.env['VALKEY_URL'] || process.env['REDIS_URL'] || 'redis://localhost:6379';
 
 // Use test-prefixed keys to avoid interference with live production processes
 // (production ffmpeg/cmd_processor consume the real queues via BRPOP)

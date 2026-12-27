@@ -15,7 +15,7 @@ import {
 import { InternalDiscordGatewayAdapterCreator, Snowflake } from 'discord.js';
 
 import { client } from './main';
-import { downloadPlayback as download } from '../helpers/youtube';
+import { AudioProvider, YouTubeRequest, youtubeProvider } from '../audio/AudioProvider';
 import { redisClient } from '../helpers/redis';
 import { getSong, addSong, PlaylistEntry } from '../helpers/playlist';
 import { dequeue } from '../helpers/message_queue';
@@ -47,6 +47,7 @@ interface ConstructorOptions {
   guildId: Snowflake;
   idleTimeout?: number;
   audioResources: AudioResources;
+  provider?: AudioProvider<YouTubeRequest>;
   isConnected?: boolean
 }
 
@@ -70,6 +71,7 @@ export class VoiceBot {
   readyForEvents: boolean;
   private pending?: AbortController;
   private readonly lifetime = new AbortController();
+  private readonly provider: AudioProvider<YouTubeRequest>;
   private downloading?: PlaylistEntry;
   private pauseRequested = false;
   nowPlaying: PlaylistEntry | null;
@@ -82,6 +84,7 @@ export class VoiceBot {
     this.channelName = options.channelName;
     this.idleTimeout = options.idleTimeout || 30;  // Default idle timeout of 30 seconds
     this.audioResources = options.audioResources;
+    this.provider = options.provider ?? youtubeProvider(options.guildId);
     this.isConnected = options.isConnected ?? true;
     this.redis_queueKey = `discord:channel:${this.channelId}:queue`;
     this.resourceLock = new Mutex();
@@ -240,7 +243,7 @@ export class VoiceBot {
       let stream: Readable | undefined;
       for(let attempt = 0; attempt < 3 && !signal.aborted; attempt++) {
         try {
-          stream = await download(entry.youtubeVideoId, this.guildId, signal);
+          stream = await this.provider.createStream({ type: 'youtube', videoId: entry.youtubeVideoId }, signal);
           break;
         } catch(err) {
           if(signal.aborted && err === signal.reason) break;

@@ -3,7 +3,7 @@ import { newClient, redisClient } from '../../../src/helpers/redis';
 import { Redis } from 'ioredis';
 
 
-const REDIS_URL = process.env['REDIS_URL'] || 'redis://redis.service.consul:6379';
+const REDIS_URL = process.env['VALKEY_URL'] || process.env['REDIS_URL'] || 'redis://localhost:6379';
 const TEST_KEY = 'jest-test-key';
 const TEST_VALUE = 'Gilbert, I\'m proud of you. That\'s good, Gilbert.';
 describe('Redis connection tests', () => {
