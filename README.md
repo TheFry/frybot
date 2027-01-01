@@ -55,6 +55,13 @@ source audio to FFmpeg for 15% volume Ogg Opus playback.
 
 - `/play`, `/play-many`: append or insert next; batches commit atomically
   (up to 100 songs, 64 KiB command and 1,000 pending songs).
+  For a playlist, paste a full YouTube URL into `/play query:`, for example
+  `https://www.youtube.com/playlist?list=PLAYLIST_ID`. A YouTube watch or
+  youtu.be link with `list=` also queues the entire playlist from the start;
+  remove `list=` to use the normal single-song picker. Set `next:true` to
+  insert the batch next, preserving order and repeats. Private/deleted
+  entries are skipped. Inaccessible playlists, failed page requests and
+  playlists over 100 entries add nothing.
 - `/pause`, `/unpause`, `/skip`, `/replay`, `/stop`: operate on the
   requester's voice channel. Stop clears the current item and pending list.
 - `/clip`: produce a bounded MP3 attachment in a separate worker. Valkey
