@@ -110,3 +110,36 @@ it('does not invite a second skip when an applied command expires before ACK', a
   expect(await sendCommand(client, cmd)).toMatch(/without confirmation/);
   expect(handle).not.toHaveBeenCalled();
 });
+
+it('transports 1,000 long Unicode titles once and frees the stream byte budget', async () => {
+  const tracks = Array.from({ length: 1000 }, (_, i) => ({
+    id: '1234567890123456789:' + i, title: '🎵'.repeat(100),
+    audio: { type: 'youtube' as const, videoId: '12345678901' },
+  }));
+  const handle = jest.fn(async (command: VoiceCommand) => {
+    expect(command.tracks).toEqual(tracks);
+    return 'accepted';
+  });
+  worker = consumeCommands(client, 0, handle, controller.signal);
+  const play = { ...cmd, type: 'play' as const, tracks };
+  expect(await Promise.all([sendCommand(client, play), sendCommand(client, play)])).toEqual(['accepted', 'accepted']);
+  expect(handle).toHaveBeenCalledTimes(1);
+  expect(await client.exists(stream + ':budget:bytes')).toBe(0);
+});
+
+it('enforces the partition payload budget before the entry cap without losing queued work', async () => {
+  const budget = stream + ':budget:bytes';
+  const batch = client.pipeline();
+  for(let n = 1; n <= 32; n++) {
+    batch.xadd(stream, n + '-0', 'command', 'x'.repeat(524288));
+    batch.hset(budget, n + '-0', '524288');
+  }
+  await batch.exec();
+  try {
+    expect(await sendCommand(client, cmd)).toMatch(/full/);
+    expect(await client.xlen(stream)).toBe(32);
+    expect(await client.exists(stream + ':request')).toBe(0);
+  } finally {
+    await client.del(budget);
+  }
+});

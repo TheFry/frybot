@@ -54,14 +54,14 @@ transient errors but skips permanent failures. The YouTube provider supplies
 source audio to FFmpeg for 15% volume Ogg Opus playback.
 
 - `/play`, `/play-many`: append or insert next; batches commit atomically
-  (up to 100 songs, 64 KiB command and 1,000 pending songs).
+  (up to 1,000 songs, 512 KiB command and 5,000 pending songs).
   For a playlist, paste a full YouTube URL into `/play query:`, for example
   `https://www.youtube.com/playlist?list=PLAYLIST_ID`. A YouTube watch or
   youtu.be link with `list=` also queues the entire playlist from the start;
   remove `list=` to use the normal single-song picker. Set `next:true` to
   insert the batch next, preserving order and repeats. Private/deleted
   entries are skipped. Inaccessible playlists, failed page requests and
-  playlists over 100 entries add nothing.
+  playlists over 1,000 entries add nothing.
 - `/pause`, `/unpause`, `/skip`, `/replay`, `/stop`: operate on the
   requester's voice channel. Stop clears the current item and pending list.
 - `/clip`: produce a bounded MP3 attachment in a separate worker. Valkey
@@ -157,3 +157,25 @@ downloaded audio with FFmpeg. It exits nonzero on failure and removes its
 temporary files. Use a short public video you have permission to download
 if substituting another ID. A pass on another network doesn't verify the
 worker's egress path.
+
+### Playlist and command limits
+
+Use the same environment on the interaction processor and voice manager.
+These defaults are also hard ceilings; invalid settings fail startup.
+
+- `MAX_PLAYLIST_IMPORT=1000`: maximum playlist entries (including unavailable
+  videos) and tracks per command. Page budget is this limit divided by 50,
+  rounded up. Unavailable items are skipped; a failed page aborts the import.
+- `MAX_QUEUE_TRACKS=5000`: waiting tracks per channel, excluding the current
+  track. Must be at least the batch limit. A batch that cannot fit adds nothing.
+- `MAX_COMMAND_BYTES=524288`: serialized UTF-8 JSON bytes, minimum 1024.
+  Titles are limited to 400 UTF-8 bytes each. Smaller byte budgets can reject
+  a batch even if the track count fits.
+- `MAX_PENDING_COMMANDS=256`: outstanding commands per partition. A separate
+  16 MiB pending JSON budget excludes Valkey overhead. ACK and deletion release
+  the payload reservation atomically. Retries use the original receipt.
+
+Drain outstanding commands and upgrade consumers before producers. Do not mix
+old and new workers or change limits with pending commands: older consumers
+cannot decode the larger batches. Re-register slash commands if changing the
+limit shown in Discord.

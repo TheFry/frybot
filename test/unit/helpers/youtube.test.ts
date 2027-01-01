@@ -233,16 +233,26 @@ describe('youtube unit', () => {
 
     it('rejects a known oversized playlist without additional requests', async () => {
       mockFetch.mockResolvedValueOnce(Response.json({
-        items: [track], pageInfo: { totalResults: 101 }, nextPageToken: 'more',
+        items: [track], pageInfo: { totalResults: 1001 }, nextPageToken: 'more',
       }));
       expect(await yt.playlistToVideos('pl1', 'key')).toEqual([]);
       expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['failure', 'repeated token', 'more pages'])('discards earlier tracks on %s', async mode => {
+    it.each(['complete', 'overflow', 'failed'])('bounds a 20-page import: %s', async mode => {
+      for(let i = 0; i < 20; i++) {
+        const items = Array(50).fill(track);
+        mockFetch.mockResolvedValueOnce(i === 19 && mode === 'failed' ? new Response(null, { status: 503 })
+          : Response.json({ items, nextPageToken: i < 19 || mode === 'overflow' ? String(i + 1) : undefined }));
+      }
+      expect(await yt.playlistToVideos('pl1', 'key')).toHaveLength(mode === 'complete' ? 1000 : 0);
+      expect(mockFetch).toHaveBeenCalledTimes(20);
+    });
+
+    it.each(['failure', 'repeated token'])('discards earlier tracks on %s', async mode => {
       mockFetch.mockResolvedValueOnce(Response.json({ items: [track], nextPageToken: 'next' }))
         .mockResolvedValueOnce(mode === 'failure' ? new Response(null, { status: 403 })
-          : Response.json({ items: [track], nextPageToken: mode === 'more pages' ? 'third' : 'next' }));
+          : Response.json({ items: [track], nextPageToken: 'next' }));
       expect(await yt.playlistToVideos('pl1', 'key')).toEqual([]);
       expect(mockFetch).toHaveBeenCalledTimes(2);
     });

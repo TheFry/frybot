@@ -17,15 +17,15 @@ if expected ~= revision then return snapshot('conflict') end
 
 -- Store complete serialized items. A batch must be accepted in full or not at all.
 if action == 'append' or action == 'next' then
-  local count = #ARGV - 5
-  if count < 1 or count > 100 or redis.call('LLEN', queue) + count > 1000 then
+  local count = #ARGV - 7
+  if count < 1 or count > tonumber(ARGV[6]) or redis.call('LLEN', queue) + count > tonumber(ARGV[7]) then
     return redis.error_reply('Invalid playlist batch or queue full')
   end
   if action == 'append' then
-    redis.call('LPUSH', queue, unpack(ARGV, 6))
+    redis.call('LPUSH', queue, unpack(ARGV, 8))
   else
     local reversed = {}
-    for i = #ARGV, 6, -1 do reversed[#reversed + 1] = ARGV[i] end
+    for i = #ARGV, 8, -1 do reversed[#reversed + 1] = ARGV[i] end
     redis.call('RPUSH', queue, unpack(reversed))
   end
 elseif action == 'advance' then

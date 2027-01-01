@@ -1,3 +1,4 @@
+import { limits } from '../playlist-limits';
 import type Redis from 'ioredis';
 import { readFileSync } from 'node:fs';
 import type { YouTubeRequest } from '../audio/AudioProvider';
@@ -85,7 +86,7 @@ export class PlaylistRepository {
     const keys = [this.key + ':state', this.key + ':queue', this.key + ':op:' + operation];
     if(this.lease) keys.push(this.lease.key);
     const [status, revision, current, queued, paused, generation] = await this.client.eval(script, keys.length,
-      ...keys, action, expected, operation, this.guildId, this.lease?.token ?? '',
+      ...keys, action, expected, operation, this.guildId, this.lease?.token ?? '', limits.batch, limits.queue,
       ...tracks.map(item => JSON.stringify(item))
     ) as [Snapshot['status'], string, string, number, number, string];
     return { status, revision, current: current ? JSON.parse(current) : null, queued, paused: paused === 1, generation };

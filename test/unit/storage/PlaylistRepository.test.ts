@@ -15,7 +15,7 @@ it('serializes a whole batch in one call and decodes the persisted current item'
   });
   await repo.apply('a', 'initial', { action: 'append', tracks: [track] });
   expect(run).toHaveBeenNthCalledWith(2, expect.any(String), 3, 'playback:{42}:state',
-    'playback:{42}:queue', 'playback:{42}:op:a', 'append', 'initial', 'a', 'guild', '', JSON.stringify(track));
+    'playback:{42}:queue', 'playback:{42}:op:a', 'append', 'initial', 'a', 'guild', '', 1000, 5000, JSON.stringify(track));
   expect(await repo.apply('b', 'a', { action: 'advance' })).toEqual({
     status: 'applied', revision: 'b', current: track, queued: 0, paused: true, generation: 'b'
   });
@@ -41,5 +41,5 @@ it('passes the lease key as an actual script key, not an unprefixed argument', a
   const repo = new PlaylistRepository({ eval: run } as unknown as Redis, '42', 'guild', { key: 'owner', token: 'abc' });
   await repo.apply('a', 'initial', { action: 'stop' });
   expect(run).toHaveBeenCalledWith(expect.any(String), 4, 'playback:{42}:state',
-    'playback:{42}:queue', 'playback:{42}:op:a', 'owner', 'stop', 'initial', 'a', 'guild', 'abc');
+    'playback:{42}:queue', 'playback:{42}:op:a', 'owner', 'stop', 'initial', 'a', 'guild', 'abc', 1000, 5000);
 });
