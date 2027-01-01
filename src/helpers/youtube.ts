@@ -159,7 +159,7 @@ async function request(url: string, params: unknown): Promise<SearchListResponse
 }
 
 
-export async function search(query: string, count: number, type: 'video' | 'playlist', key: string): Promise<YTSearchResult[]> {
+export async function search(query: string, count: number, type: 'video' | 'playlist', key: string, strict = false): Promise<YTSearchResult[]> {
   const results: YTSearchResult[] = [];
   const seenIds = new Set<string>();
   const seenTokens = new Set<string>();
@@ -172,7 +172,10 @@ export async function search(query: string, count: number, type: 'video' | 'play
     const data = await request(SEARCH_ENDPOINT, {
       q: query, key, type, part: 'snippet', maxResults, pageToken,
     }) as SearchListResponse | undefined;
-    if(!data) return [];
+    if(!data) {
+      if(strict) throw new Error('YouTube search unavailable');
+      return [];
+    }
 
     for(const item of data.items) {
       const id = type === 'video' ? item.id.videoId : item.id.playlistId;

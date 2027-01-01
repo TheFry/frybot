@@ -8,6 +8,7 @@ import { search } from '../../../src/helpers/youtube';
 import { sendCommand } from '../../../src/storage/CommandStream';
 
 jest.mock('../../../src/helpers/redis', () => ({ redisClient: { eval: jest.fn() } }));
+jest.mock('axios', () => ({ get: jest.fn() }));
 jest.mock('../../../src/helpers/youtube', () => ({ search: jest.fn() }));
 jest.mock('../../../src/storage/CommandStream', () => ({ sendCommand: jest.fn() }));
 
@@ -122,7 +123,7 @@ it.each(['play', 'next'] as const)('queues only the first video for %s after a s
   expect((await post(play)).status).toBe(403);
   expect(sendCommand).not.toHaveBeenCalled();
   expect((await post(play)).status).toBe(200);
-  expect(search).toHaveBeenCalledWith('a song', 1, 'video', process.env.YT_TOKEN!);
+  expect(search).toHaveBeenCalledWith('a song', 1, 'video', process.env.YT_TOKEN!, true);
   expect(sendCommand).toHaveBeenCalledWith(redis.redisClient, {
     type, guildId, channelId, interactionId,
     tracks: [{ id: interactionId + ':0', title: 'A & B', audio: { type: 'youtube', videoId: 'ABCDEFGHIJK' } }],
@@ -142,7 +143,7 @@ it('bounds and cleans search output without queueing or leaking provider errors'
   ]).mockResolvedValueOnce([{ type: 'video', id: 'invalid_id', name: 'no' }])
     .mockRejectedValueOnce(new Error('sensitive'));
   expect(await post(body)).toEqual({ status: 200, message: 'Top results: everyone 🎵 link; Untitled' });
-  expect(search).toHaveBeenCalledWith('music', 3, 'video', process.env.YT_TOKEN!);
+  expect(search).toHaveBeenCalledWith('music', 3, 'video', process.env.YT_TOKEN!, true);
   expect((await post(body)).status).toBe(404);
   expect(await post(body)).toEqual({ status: 503, message: 'Unable to confirm the request. Check playback.' });
   expect(sendCommand).not.toHaveBeenCalled();
@@ -166,4 +167,22 @@ it('reads current and next titles in playback order, without exposing internal t
   try { expect((await post(current)).status).toBe(503); }
   finally { redis.redisClient = { eval: evaluate }; }
   expect(sendCommand).not.toHaveBeenCalled();
+});
+
+it('distinguishes actual YouTube quota errors from successful empty results', async () => {
+  const youtube = jest.requireActual<typeof import('../../../src/helpers/youtube')>('../../../src/helpers/youtube');
+  const axios = require('axios');
+  try {
+    for(const type of ['search', 'play', 'next']) {
+      jest.mocked(search).mockImplementationOnce(youtube.search);
+      axios.get.mockRejectedValueOnce({ response: { status: 403 } });
+      expect((await post({ ...payload, type, query: 'test' })).status).toBe(503);
+    }
+    jest.mocked(search).mockImplementationOnce(youtube.search);
+    axios.get.mockResolvedValueOnce({ data: { items: [] } });
+    expect((await post({ ...payload, type: 'search', query: 'test' })).status).toBe(404);
+    expect(sendCommand).not.toHaveBeenCalled();
+  } finally {
+    jest.mocked(search).mockReset();
+  }
 });

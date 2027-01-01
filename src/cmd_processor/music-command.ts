@@ -67,7 +67,7 @@ export async function runMusicCommand(client: Client, command: Command, signal: 
   // API namespace cannot collide with Discord's numeric interaction IDs.
   const interactionId = 'api-' + requestId;
   if('query' in command) {
-    const hits = await search(command.query, type === 'search' ? 3 : 1, 'video', process.env.YT_TOKEN!);
+    const hits = await search(command.query, type === 'search' ? 3 : 1, 'video', process.env.YT_TOKEN!, true);
     const videos = hits.filter(hit => /^[\w-]{11}$/.test(hit.id))
       .map(hit => ({ id: hit.id, name: title(decode(hit.name)) }));
     if(!videos.length) return { status: 404, message: 'I could not find a matching video.' };
