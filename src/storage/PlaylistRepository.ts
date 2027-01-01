@@ -60,6 +60,22 @@ export class PlaylistRepository {
     return this.execute('read', '', '', []);
   }
 
+  // Read a consistent, bounded view without claiming a track or taking a lease.
+  // The worker uses RPOP, so the rightmost item is next.
+  async preview() {
+    const [current, paused, queued, upcoming] = await this.client.eval(`
+      local guild = redis.call('HGET', KEYS[1], 'guild')
+      if guild and guild ~= ARGV[1] then return redis.error_reply('Playlist guild mismatch') end
+      return {redis.call('HGET', KEYS[1], 'current') or '',
+              redis.call('HEXISTS', KEYS[1], 'paused'), redis.call('LLEN', KEYS[2]),
+              redis.call('LRANGE', KEYS[2], -3, -1)}`,
+    2, this.key + ':state', this.key + ':queue', this.guildId) as [string, number, number, string[]];
+    return {
+      current: current ? JSON.parse(current) as Track : null, paused: paused === 1, queued,
+      upcoming: upcoming.reverse().map(item => JSON.parse(item) as Track),
+    };
+  }
+
   apply(operation: string, expected: string, change: Change) {
     if(!operation || operation === 'initial' || operation === expected) throw new Error('Invalid operation ID');
     return this.execute(change.action, expected, operation, 'tracks' in change ? change.tracks : []);

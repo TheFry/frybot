@@ -3,7 +3,7 @@ import { logConsole, LogType } from '../helpers/logger';
 import { redisClient } from '../helpers/redis';
 import { sendCommand, VoiceCommand } from '../storage/CommandStream';
 
-async function request(command: VoiceCommand): Promise<string> {
+export async function requestVoice(command: VoiceCommand): Promise<string> {
   try {
     if(!redisClient) throw new Error('Valkey unavailable');
     return await sendCommand(redisClient, command);
@@ -15,7 +15,7 @@ async function request(command: VoiceCommand): Promise<string> {
 
 export function queueSongs(channelId: string, guildId: string, interactionId: string,
   videos: { id: string; name: string }[], next = false) {
-  return request({
+  return requestVoice({
     type: next ? 'next' : 'play', channelId, guildId, interactionId,
     tracks: videos.map((video, index) => ({
       id: interactionId + ':' + index,
@@ -34,6 +34,6 @@ export async function control(interaction: ChatInputCommandInteraction,
     await interaction.editReply('You need to be in a voice channel to run this command');
     return;
   }
-  const result = await request({ type, channelId, guildId: member.guild.id, interactionId: interaction.id });
+  const result = await requestVoice({ type, channelId, guildId: member.guild.id, interactionId: interaction.id });
   await interaction.editReply(result);
 }

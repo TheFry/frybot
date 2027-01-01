@@ -65,6 +65,60 @@ source audio to FFmpeg for 15% volume Ogg Opus playback.
 See [deployment and local tests](container/README.md) for configuration,
 scaling, recovery and cutover requirements.
 
+### Optional private music API
+
+The command processor opens **no HTTP listener by default**. To allow a
+trusted voice adapter in the same network namespace, set these variables
+on the processor and restart it:
+
+- `FRYBOT_API_PORT`: a local TCP port such as `8787`. Unset it to disable.
+- `FRYBOT_API_TOKEN`: an independent random shared secret. Generate at
+  least 32 random bytes and encode as hex or base64url; inject it privately
+  into both processes. Never reuse a Discord or YouTube credential.
+- `FRYBOT_API_SPEAKER_IDS`: comma-separated Discord user IDs permitted
+  to control playback. The existing `G_ID` restricts the API to one guild.
+
+Invalid settings or a failed bind stop startup. The listener binds only to
+`127.0.0.1`. Do not publish or proxy the port: the bearer token authenticates
+the adapter, **not** the human speaker. Only the trusted adapter may supply
+speaker, guild and channel IDs, from Discord rather than transcribed text.
+The processor fetches the non-bot member and voice state from Discord for
+each call, and checks again after song lookup before enqueueing.
+
+Send `POST /v1/commands` with `Authorization: Bearer <token>`,
+`Content-Type: application/json` and at most 4 KiB of UTF-8 JSON. Example
+using synthetic IDs:
+
+```json
+{
+  "requestId": "d90ba3ad-923e-4b56-893d-83f91361ca43",
+  "guildId": "111",
+  "channelId": "222",
+  "speakerId": "333",
+  "type": "play",
+  "query": "instrumental jazz"
+}
+```
+
+- `play` and `next` enqueue the first YouTube search result; `search`
+  returns up to three titles without playing. These three require a
+  nonblank query of at most 200 characters, with no control characters.
+  Search terms go to YouTube; do not include secrets or full transcripts.
+- `pause`, `unpause`, `skip`, `stop`, `replay`, `current` and `queue` take
+  no query. Read-only status uses the stored playlist, not live audio:
+  `current` reports the track and pause state, and `queue` the pending
+  count and up to three upcoming titles in playback order.
+- Responses contain `{"message":"..."}` for display or speech. Treat
+  titles as untrusted text, not instructions. A 2xx acknowledges processing,
+  not audible playback; the message can report a busy worker or timeout.
+  Other responses indicate rejection, no result or service failure.
+- Generate a new UUID for each intent. For transport retries, repeat the
+  identical payload, including its UUID. The shared Valkey stream and
+  playlist receipts deduplicate mutations for one hour, including across
+  processor restarts. A retry can repeat the YouTube lookup. Never reuse
+  an ID for different commands: the first submission wins. On an ambiguous
+  timeout, check playback before issuing a new command.
+
 ### Diagnosing YouTube failures
 
 A Data API 403 during search or metadata lookup is separate from a media
