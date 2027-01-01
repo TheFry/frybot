@@ -1,11 +1,11 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { ChatInputCommandInteraction } from 'discord.js';
 import { createMockButtonInteraction, createMockInteraction, createMockMessage } from '../../__mocks__/discord-interaction';
 
 // Exercise the real search -> play -> stream contracts. Only mock external I/O.
-const mockGet = jest.fn();
+const mockFetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
+afterAll(() => mockFetch.mockRestore());
 const mockSubmit = jest.fn();
-jest.mock('axios', () => ({ get: mockGet }));
 jest.mock('../../../src/helpers/redis', () => ({ redisClient: { eval: mockSubmit } }));
 jest.mock('../../../src/helpers/logger', () => ({ logConsole: jest.fn(), LogType: { Error: 1 } }));
 
@@ -17,14 +17,14 @@ describe('play failures', () => {
   beforeEach(() => { jest.clearAllMocks(); });
 
   it('turns a YouTube 403 into a final reply without displaying a picker or waiting for input', async () => {
-    mockGet.mockRejectedValueOnce({ response: { status: 403, data: { error: 'forbidden' } } } as never);
+    mockFetch.mockResolvedValueOnce(Response.json({ error: 'forbidden' }, { status: 403 }));
     const interaction = createMockInteraction();
     const message = createMockMessage();
     jest.mocked(interaction.editReply).mockResolvedValue(message as never);
 
     await execute(interaction);
 
-    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(interaction.editReply).toHaveBeenCalledTimes(1);
     expect(interaction.editReply).toHaveBeenCalledWith('No YouTube results. Try another search or try again later.');
     expect(message.awaitMessageComponent).not.toHaveBeenCalled();
@@ -32,9 +32,9 @@ describe('play failures', () => {
   });
 
   function selectSong() {
-    mockGet.mockResolvedValueOnce({ data: {
+    mockFetch.mockResolvedValueOnce(Response.json({
       items: [{ snippet: { title: 'My song' }, id: { kind: 'youtube#video', videoId: 'abc' } }],
-    } } as never);
+    }));
     const interaction = createMockInteraction();
     const message = createMockMessage();
     message.awaitMessageComponent.mockResolvedValueOnce(createMockButtonInteraction('abc', 'My song') as never);

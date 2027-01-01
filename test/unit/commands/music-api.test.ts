@@ -8,7 +8,6 @@ import { search } from '../../../src/helpers/youtube';
 import { sendCommand } from '../../../src/storage/CommandStream';
 
 jest.mock('../../../src/helpers/redis', () => ({ redisClient: { eval: jest.fn() } }));
-jest.mock('axios', () => ({ get: jest.fn() }));
 jest.mock('../../../src/helpers/youtube', () => ({ search: jest.fn() }));
 jest.mock('../../../src/storage/CommandStream', () => ({ sendCommand: jest.fn() }));
 
@@ -171,18 +170,19 @@ it('reads current and next titles in playback order, without exposing internal t
 
 it('distinguishes actual YouTube quota errors from successful empty results', async () => {
   const youtube = jest.requireActual<typeof import('../../../src/helpers/youtube')>('../../../src/helpers/youtube');
-  const axios = require('axios');
+  const mockFetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
   try {
     for(const type of ['search', 'play', 'next']) {
       jest.mocked(search).mockImplementationOnce(youtube.search);
-      axios.get.mockRejectedValueOnce({ response: { status: 403 } });
+      mockFetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
       expect((await post({ ...payload, type, query: 'test' })).status).toBe(503);
     }
     jest.mocked(search).mockImplementationOnce(youtube.search);
-    axios.get.mockResolvedValueOnce({ data: { items: [] } });
+    mockFetch.mockResolvedValueOnce(Response.json({ items: [] }));
     expect((await post({ ...payload, type: 'search', query: 'test' })).status).toBe(404);
     expect(sendCommand).not.toHaveBeenCalled();
   } finally {
+    mockFetch.mockRestore();
     jest.mocked(search).mockReset();
   }
 });

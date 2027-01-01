@@ -328,13 +328,9 @@ This bug is noted but **not fixed in this PR** — the scope here is strictly li
 
 ---
 
-## Axios Security Note
+## HTTP dependencies
 
-As part of this work, the axios dependency was **explicitly pinned** from `"^1.3.4"` (semver range) to `"1.14.0"` (exact version) in `package.json`.
-
-**Why:** On March 31, 2026, a North Korean threat actor (Sapphire Sleet / UNC1069) compromised the npm account of an axios maintainer and published two backdoored versions: `1.14.1` and `0.30.4`. These versions install a cross-platform remote access trojan (RAT) silently via a `postinstall` hook — **no code execution required, just `npm install`.**
-
-`1.14.0` is the latest clean version. Pinning to an exact version (no `^`) ensures `npm install` never silently upgrades to a compromised version.
+Following the Axios supply-chain compromise, FryBot first pinned Axios and later removed it. The YouTube helper now uses Node's built-in `fetch`. Review lockfile changes for transitive dependencies as well as direct additions.
 
 ---
 
