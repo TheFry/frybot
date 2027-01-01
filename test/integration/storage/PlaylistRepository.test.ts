@@ -39,7 +39,7 @@ it('applies a batch once, preserves next ordering and rejects oversized batches 
   const batch = { action: 'append', tracks: [tracks[2]] } as const;
   await repo.apply('a', 'initial', batch);
   expect(await repo.apply('a', 'initial', batch)).toMatchObject({ status: 'duplicate', queued: 1 });
-  await expect(repo.apply('big', 'a', { action: 'append', tracks: Array(101).fill(tracks[0]) }))
+  await expect(repo.apply('big', 'a', { action: 'append', tracks: Array(1001).fill(tracks[0]) }))
     .rejects.toThrow('Invalid playlist batch');
   expect(await repo.apply('b', 'a', { action: 'next', tracks: tracks.slice(0, 2) })).toMatchObject({ queued: 3 });
   let revision = 'b';
@@ -123,4 +123,20 @@ it('checks the lease atomically before mutation, including redelivery after owne
   } finally {
     await client.del(key);
   }
+});
+
+it('atomically inserts 1,000 next, preserves order and rejects overflow at 5,000 pending', async () => {
+  const { repo, id } = session();
+  const batch = Array.from({ length: 1000 }, (_, index) => ({ ...tracks[0], id: String(index), title: '🎵'.repeat(100) }));
+  let revision = 'initial';
+  for(let i = 1; i <= 5; i++) {
+    const change = { action: i === 5 ? 'next' : 'append', tracks: i === 5 ? batch : Array(1000).fill(tracks[0]) } as const;
+    const result = await repo.apply(String(i), revision, change);
+    expect(result.queued).toBe(i * 1000);
+    revision = result.revision;
+  }
+  await expect(repo.apply('overflow', revision, { action: 'append', tracks })).rejects.toThrow('queue full');
+  expect(await repo.read()).toMatchObject({ revision, queued: 5000 });
+  const top = await client.lrange('playback:{' + id + '}:queue', -1000, -1);
+  expect(top.reverse().map(value => JSON.parse(value))).toEqual(batch);
 });

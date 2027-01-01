@@ -1,3 +1,4 @@
+import { limits } from '../../playlist-limits';
 import { SlashCommandBuilder,
   ActionRowBuilder,
   ButtonBuilder,
@@ -83,7 +84,7 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
     }
     videos = await yt.playlistToVideos(id, YT_TOKEN);
     if(!videos.length) {
-      await interaction.editReply('No songs added. Check that the playlist is accessible and has 1–100 entries, or try again later.');
+      await interaction.editReply(`No songs added. Check that the playlist is accessible and has 1–${limits.batch} entries, or try again later.`);
       return;
     }
   } else {
@@ -106,7 +107,7 @@ const command = new SlashCommandBuilder()
   .setDescription('Play a song or a YouTube playlist')
   .addStringOption(option => 
     option.setName('query')
-      .setDescription('Song to search for or a YouTube playlist URL (up to 100 entries)')
+      .setDescription(`Song to search for or a YouTube playlist URL (up to ${limits.batch} entries)`)
       .setRequired(true)
   )
   .addBooleanOption(option => 

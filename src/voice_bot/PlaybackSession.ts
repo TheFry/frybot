@@ -1,3 +1,4 @@
+import { limits } from '../playlist-limits';
 import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -116,7 +117,7 @@ export class PlaybackSession {
         result = await this.write(operation, change, before);
       } catch(error) {
         if(error instanceof Error && error.message.includes('Invalid playlist batch or queue full')) {
-          return 'Queue full or invalid batch. Add 1–100 songs at a time.';
+          return `Queue full or invalid batch. Nothing added. Limit: ${limits.batch} per batch, ${limits.queue} pending.`;
         }
         throw error;
       }

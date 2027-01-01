@@ -19,7 +19,7 @@ it('does not enqueue oversized messages or batches', async () => {
   const track = { id: 'id', title: 'title', audio: { type: 'youtube' as const, videoId: 'video' } };
   const play = { ...command, type: 'play' as const };
   expect(await sendCommand(client, { ...play, tracks: [{ ...track, title: '🎵'.repeat(20000) }] })).toMatch(/smaller/);
-  expect(await sendCommand(client, { ...play, tracks: Array(101).fill(track) })).toMatch(/100/);
+  expect(await sendCommand(client, { ...play, tracks: Array(1001).fill(track) })).toMatch(/1000/);
 });
 
 it.each(['stalled', 'pending'])('bounds %s command requests and stops polling after timeout', async mode => {
@@ -62,4 +62,9 @@ it.each(['before', 'during'])('leaves work pending on lease loss %s application'
   expect(reader.eval).toHaveBeenCalledTimes(1); // group setup only, no acknowledgement
   expect(handle).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
   expect(reader.disconnect).toHaveBeenCalledTimes(1);
+});
+
+it('bounds total UTF-8 command bytes independently of the per-title limit', async () => {
+  const track = { id: 'x'.repeat(90), title: '🎵'.repeat(100), audio: { type: 'youtube' as const, videoId: '12345678901' } };
+  expect(await sendCommand({} as Redis, { ...command, type: 'play', tracks: Array(1000).fill(track) })).toMatch(/smaller/);
 });

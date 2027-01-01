@@ -87,7 +87,7 @@ describe('play playlist URLs', () => {
     expect(request.searchParams.get('playlistId')).toBe('PL_1-2');
     expect(request.searchParams.has('si')).toBe(false);
     expect(mockSubmit).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(mockSubmit.mock.calls[0][4] as string)).toMatchObject({
+    expect(JSON.parse(mockSubmit.mock.calls[0][5] as string)).toMatchObject({
       type: booleanNext ? 'next' : 'play', interactionId: interaction.id,
       tracks: ['abc-_567890', 'def-_567890', 'abc-_567890'].map((videoId, index) => ({
         id: interaction.id + ':' + index, audio: { type: 'youtube', videoId },

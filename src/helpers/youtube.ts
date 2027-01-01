@@ -1,3 +1,4 @@
+import { limits } from '../playlist-limits';
 import { ChildProcess, spawn } from 'child_process';
 import { mkdtemp, open, rm } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -225,11 +226,13 @@ export async function list(ids: string[], type: 'video' | 'playlist', key: strin
 }
 
 
-// One voice command accepts 100 tracks. Never queue a partial playlist on a
-// page failure or keep spending quota on a long or cyclic list of page tokens.
+// Reject the whole import on a failed page. Bound quota use even for
+// long or cyclic lists of page tokens.
 export async function playlistToVideos(playlistId: string, key: string): Promise<YTSearchResult[]> {
   const results: YTSearchResult[] = [];
-  const limit = 100;
+  const limit = limits.batch;
+  const seen = new Set<string>();
+  let entries = 0;
   let pageToken: string | undefined;
 
   for(let page = 0; page < Math.ceil(limit / MAX_PER_PAGE); page++) {
@@ -238,6 +241,8 @@ export async function playlistToVideos(playlistId: string, key: string): Promise
     }) as PlaylistItemListResponse | undefined;
     if(!data || data.pageInfo?.totalResults > limit || data.items.length > MAX_PER_PAGE) return [];
 
+    entries += data.items.length;
+    if(entries > limit) return [];
     for(const item of data.items) {
       const title = item?.snippet?.title;
       const id = item?.snippet?.resourceId?.videoId;
@@ -247,7 +252,9 @@ export async function playlistToVideos(playlistId: string, key: string): Promise
       results.push({ name: title, id, type: 'video' });
     }
     pageToken = data.nextPageToken;
-    if(!pageToken) return results;
+    if(pageToken === undefined) return results;
+    if(entries >= limit || typeof pageToken !== 'string' || !pageToken || seen.has(pageToken)) return [];
+    seen.add(pageToken);
   }
   return [];
 }
