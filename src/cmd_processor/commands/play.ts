@@ -63,7 +63,10 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
   const member = interaction.inCachedGuild() ? interaction.member : null;
   const channelId = member?.voice.channelId;
   const url = URL.parse(q);
-  const playlist = url && (url.searchParams.has('list') || /^\/playlist\/?$/.test(url.pathname));
+  // Don't echo malformed playlist links or send their share parameters to search.
+  const playlist = url
+    ? url.searchParams.has('list') || /^\/playlist\/?$/.test(url.pathname)
+    : /(?:\/playlist(?:[/?#]|$)|[?&]list=)/i.test(q);
   await interaction.reply({ content: playlist ? 'Loading YouTube playlist...' : `Searching youtube for ${q}` });
   
   if(!channelId) {
@@ -73,7 +76,7 @@ async function execute(interaction: ChatInputCommandInteraction): Promise<void> 
   
   let videos: { id: string; name: string }[];
   if(playlist) {
-    const id = playlistId(url);
+    const id = url && playlistId(url);
     if(!id) {
       await interaction.editReply('Enter a valid YouTube playlist URL with a single list parameter.');
       return;

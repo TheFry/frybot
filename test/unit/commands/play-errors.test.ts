@@ -105,11 +105,14 @@ describe('play playlist URLs', () => {
     'https://youtube.com.evil.test/playlist?list=A',
     'https://evil.test@youtube.com/playlist?list=A',
     'https://youtube.com:9000/playlist?list=A',
+    'https://youtube.com:invalid/playlist?list=PL_123&si=example',
+    'www.youtube.com/playlist?list=PL_123&si=example',
     'ftp://youtube.com/playlist?list=A',
     'https://youtu.be/bad/other?list=A',
   ])('does not search or enqueue invalid playlist URL %s', async queryString => {
     const interaction = createMockInteraction({ queryString });
     await execute(interaction);
+    expect(interaction.reply).toHaveBeenCalledWith({ content: 'Loading YouTube playlist...' });
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockSubmit).not.toHaveBeenCalled();
     expect(interaction.editReply).toHaveBeenCalledWith(expect.stringContaining('valid YouTube playlist URL'));
