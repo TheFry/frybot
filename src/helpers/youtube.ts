@@ -1,11 +1,9 @@
-import axios from 'axios';
 import { ChildProcess, spawn } from 'child_process';
 import { mkdtemp, open, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, join } from 'path';
 import { LogType, logConsole } from './logger';
 import { PassThrough, Readable } from 'stream';
-import { hasProperties } from './common';
 
 const SEARCH_ENDPOINT = 'https://www.googleapis.com/youtube/v3/search';
 const VIDEO_ENDPOINT = 'https://www.googleapis.com/youtube/v3/videos';
@@ -136,26 +134,32 @@ interface PlaylistItemListResponse {
   items: PlaylistItemResource[];
 }
 
-async function request(url: string, params: unknown): Promise<SearchListResponse | VideoListResponse | PlaylistItemListResponse | void> {
-  let res;
-  try {
-    res = await axios.get(url, {
-      timeout: 10_000,
-      headers: { 'Content-Type': 'application/json' },
-      params
-    });
-  } catch(err) {
-    // The response body and request URL can contain credentials.
-    const status = hasProperties(err, ['response.status'])
-      ? (err as { response: { status: number } }).response.status : undefined;
-    const hint = status === 403 ? ' (check API enablement, key restrictions and quota)' : '';
-    logConsole({
-      msg: `YouTube Data API ${status ? `HTTP ${status}` : 'request failed'}${hint}`,
-      type: LogType.Error,
-    });
-    return;
+type YouTubeResponse = SearchListResponse | VideoListResponse | PlaylistItemListResponse;
+
+async function request(endpoint: string, params: Record<string, string | number | undefined>): Promise<YouTubeResponse | void> {
+  const url = new URL(endpoint);
+  for(const [name, value] of Object.entries(params)) {
+    if(value !== undefined) url.searchParams.set(name, String(value));
   }
-  return res.data;
+
+  let status: number | undefined;
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(10_000), redirect: 'error' });
+    if(response.ok) {
+      const data = await response.json() as YouTubeResponse;
+      if(Array.isArray(data?.items)) return data;
+    } else {
+      status = response.status;
+      await response.body?.cancel();
+    }
+  } catch {
+    // Never log the request URL, exception or response body: they can contain credentials.
+  }
+  const hint = status === 403 ? ' (check API enablement, key restrictions and quota)' : '';
+  logConsole({
+    msg: `YouTube Data API ${status ? `HTTP ${status}` : 'request failed'}${hint}`,
+    type: LogType.Error,
+  });
 }
 
 

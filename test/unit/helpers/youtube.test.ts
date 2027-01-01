@@ -1,15 +1,18 @@
-import { describe, expect, it, jest, beforeEach } from '@jest/globals';
+import { describe, expect, it, jest, afterAll, beforeEach } from '@jest/globals';
 import { PassThrough } from 'stream';
 import { buffer } from 'stream/consumers';
 import { EventEmitter, getEventListeners } from 'events';
 
-const mockAxiosGet = jest.fn();
+const mockFetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
+afterAll(() => mockFetch.mockRestore());
+
+function requestedUrl(index = 0) {
+  return new URL(String(mockFetch.mock.calls[index][0]));
+}
 const mockSpawn = jest.fn();
 const mockOpen = jest.fn();
 const mockRm = jest.fn();
 const mockTemp = jest.fn().mockResolvedValue('/tmp/frybot-test' as never);
-
-jest.mock('axios', () => ({ get: mockAxiosGet }));
 
 jest.mock('child_process', () => ({ spawn: mockSpawn }));
 
@@ -38,28 +41,42 @@ function makeProcess(overrides: Record<string, unknown> = {}) {
 describe('youtube unit', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockFetch.mockReset().mockRejectedValue(new Error('Unexpected fetch'));
   });
 
   describe('search', () => {
-    it('returns empty array when request fails', async () => {
-      mockAxiosGet.mockRejectedValue(new Error('network error') as never);
-      const result = await yt.search('query', 5, 'video', 'key');
-      expect(result).toEqual([]);
-      expect(mockAxiosGet).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ timeout: 10_000 }));
+    it('uses a ten-second deadline and returns empty results on network failure without leaking the error', async () => {
+      const { logConsole } = require('../../../src/helpers/logger') as { logConsole: jest.Mock };
+      const signal = AbortSignal.abort();
+      const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(signal);
+      try {
+        mockFetch.mockRejectedValueOnce(new Error('network error ?key=secret'));
+        expect(await yt.search('query', 5, 'video', 'key')).toEqual([]);
+        expect(timeout).toHaveBeenCalledWith(10_000);
+        expect(mockFetch.mock.calls[0][1]?.signal).toBe(signal);
+        expect(JSON.stringify(logConsole.mock.calls)).not.toContain('secret');
+      } finally {
+        timeout.mockRestore();
+      }
     });
 
-    it('returns results for a single page', async () => {
-      mockAxiosGet.mockResolvedValue({
-        data: {
-          items: [
-            { snippet: { title: 'Video 1' }, id: { kind: 'youtube#video', videoId: 'v1' } },
-            { snippet: { title: 'Video 2' }, id: { kind: 'youtube#video', videoId: 'v2' } },
-          ],
-        },
-      } as never);
-      const result = await yt.search('query', 2, 'video', 'key');
+    it('encodes parameters once, omits unset page tokens and disallows redirects', async () => {
+      mockFetch.mockResolvedValueOnce(Response.json({ items: [video(1), video(2)] }));
+      const query = 'R&B + café #1?key=ignored';
+      const result = await yt.search(query, 2, 'video', 'key+&=');
       expect(result).toHaveLength(2);
       expect(result[0].id).toBe('v1');
+      const url = requestedUrl();
+      expect(url.origin + url.pathname).toBe('https://www.googleapis.com/youtube/v3/search');
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        q: query, key: 'key+&=', type: 'video', part: 'snippet', maxResults: '2',
+      });
+      expect(mockFetch.mock.calls[0][1]?.redirect).toBe('error');
+    });
+
+    it.each(['not JSON', '{"error":"failed"}', '{"items":null}'])('rejects malformed successful responses in strict mode: %s', async body => {
+      mockFetch.mockResolvedValueOnce(new Response(body));
+      await expect(yt.search('query', 5, 'video', 'key', true)).rejects.toThrow('YouTube search unavailable');
     });
 
     function video(index: number) {
@@ -67,69 +84,67 @@ describe('youtube unit', () => {
     }
 
     it('uses the next page token and returns 51 distinct videos despite a page overlap', async () => {
-      mockAxiosGet
-        .mockResolvedValueOnce({
-          data: { items: Array.from({ length: 50 }, (_, i) => video(i)), nextPageToken: 'second' },
-        } as never)
-        .mockResolvedValueOnce({
-          data: { items: [video(49), video(50), video(51)], nextPageToken: 'third' },
-        } as never);
+      mockFetch
+        .mockResolvedValueOnce(Response.json({
+          items: Array.from({ length: 50 }, (_, i) => video(i)), nextPageToken: 'second+&=',
+        }))
+        .mockResolvedValueOnce(Response.json({
+          items: [video(49), video(50), video(51)], nextPageToken: 'third',
+        }));
 
       const results = await yt.search('query', 51, 'video', 'key');
 
-      expect(mockAxiosGet).toHaveBeenCalledTimes(2);
-      expect(mockAxiosGet).toHaveBeenNthCalledWith(2, expect.stringContaining('/search'), expect.objectContaining({
-        params: expect.objectContaining({ q: 'query', type: 'video', maxResults: 50, pageToken: 'second' }),
-      }));
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(requestedUrl(1).pathname).toBe('/youtube/v3/search');
+      expect(Object.fromEntries(requestedUrl(1).searchParams)).toEqual({
+        q: 'query', key: 'key', type: 'video', part: 'snippet', maxResults: '50', pageToken: 'second+&=',
+      });
       expect(results.map(result => result.id)).toEqual(Array.from({ length: 51 }, (_, i) => `v${i}`));
     });
 
     it('stops when the API omits the next page token', async () => {
-      mockAxiosGet.mockResolvedValue({ data: { items: [video(1)] } } as never);
+      mockFetch.mockResolvedValueOnce(Response.json({ items: [video(1)] }));
       const results = await yt.search('query', 51, 'video', 'key');
       expect(results).toHaveLength(1);
-      expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
     it('stops when a token repeats rather than wasting API quota', async () => {
-      mockAxiosGet.mockResolvedValue({ data: { items: [video(1)], nextPageToken: 'stuck' } } as never);
+      mockFetch.mockImplementation(async () => Response.json({ items: [video(1)], nextPageToken: 'stuck' }));
       const results = await yt.search('query', 250, 'video', 'key');
       expect(results).toHaveLength(1);
-      expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
     it('caps a large request at 250 results across five pages', async () => {
       for(let page = 0; page < 5; page++) {
-        mockAxiosGet.mockResolvedValueOnce({
-          data: { items: Array.from({ length: 50 }, (_, i) => video(page * 50 + i)), nextPageToken: `next${page}` },
-        } as never);
+        mockFetch.mockResolvedValueOnce(Response.json({
+          items: Array.from({ length: 50 }, (_, i) => video(page * 50 + i)), nextPageToken: `next${page}`,
+        }));
       }
       const results = await yt.search('query', 300, 'video', 'key');
       expect(results).toHaveLength(250);
-      expect(mockAxiosGet).toHaveBeenCalledTimes(5);
+      expect(mockFetch).toHaveBeenCalledTimes(5);
     });
 
     it('returns playlist id for playlist type results', async () => {
-      mockAxiosGet.mockResolvedValue({
-        data: {
-          items: [
-            { snippet: { title: 'Playlist 1' }, id: { kind: 'youtube#playlist', playlistId: 'pl1' } },
-          ],
-        },
-      } as never);
+      mockFetch.mockResolvedValueOnce(Response.json({
+        items: [{ snippet: { title: 'Playlist 1' }, id: { kind: 'youtube#playlist', playlistId: 'pl1' } }],
+      }));
       const result = await yt.search('query', 1, 'playlist', 'key');
       expect(result[0].id).toBe('pl1');
       expect(result[0].type).toBe('playlist');
     });
 
-    it('logs http error details when axios throws with response data', async () => {
+    it('cancels the error body and logs only the HTTP status and quota hint', async () => {
       const { logConsole } = require('../../../src/helpers/logger') as { logConsole: jest.Mock };
-      mockAxiosGet.mockRejectedValue({
-        response: { data: { error: 'forbidden secret' }, status: 403 },
-      } as never);
-      await yt.search('q', 5, 'video', 'key');
+      const response = Response.json({ error: 'forbidden secret' }, { status: 403 });
+      const cancel = jest.spyOn(response.body!, 'cancel');
+      mockFetch.mockResolvedValueOnce(response);
+      expect(await yt.search('q', 5, 'video', 'secret-key')).toEqual([]);
+      expect(cancel).toHaveBeenCalledTimes(1);
       expect(logConsole).toHaveBeenCalledWith(expect.objectContaining({
-        msg: expect.stringContaining('YouTube Data API HTTP 403'),
+        msg: 'YouTube Data API HTTP 403 (check API enablement, key restrictions and quota)',
       }));
       expect(JSON.stringify(logConsole.mock.calls)).not.toContain('secret');
     });
@@ -137,77 +152,61 @@ describe('youtube unit', () => {
 
   describe('list', () => {
     it('returns empty array when request fails', async () => {
-      mockAxiosGet.mockRejectedValue(new Error('network error') as never);
+      mockFetch.mockRejectedValueOnce(new Error('network error'));
       const result = await yt.list(['v1'], 'video', 'key');
       expect(result).toEqual([]);
     });
 
     it('returns results for given ids', async () => {
-      mockAxiosGet.mockResolvedValue({
-        data: {
-          items: [{ snippet: { title: 'Song' }, id: 'v1' }],
-        },
-      } as never);
-      const result = await yt.list(['v1'], 'video', 'key');
+      mockFetch.mockResolvedValueOnce(Response.json({ items: [{ snippet: { title: 'Song' }, id: 'v1' }] }));
+      const result = await yt.list(['v1', 'v2'], 'video', 'key');
+      expect(requestedUrl().pathname).toBe('/youtube/v3/videos');
+      expect(requestedUrl().searchParams.get('id')).toBe('v1,v2');
       expect(result).toHaveLength(1);
       expect(result[0].id).toBe('v1');
     });
 
-    it('uses playlist endpoint when type is playlist (line 195 branch)', async () => {
-      mockAxiosGet.mockResolvedValue({
-        data: { items: [] },
-      } as never);
+    it('uses playlist endpoint when type is playlist', async () => {
+      mockFetch.mockResolvedValueOnce(Response.json({ items: [] }));
       const result = await yt.list(['pl1'], 'playlist', 'key');
       expect(result).toEqual([]);
-      expect(mockAxiosGet).toHaveBeenCalledWith(
-        expect.stringContaining('playlistItems'),
-        expect.anything()
-      );
+      expect(requestedUrl().pathname).toBe('/youtube/v3/playlistItems');
     });
   });
 
   describe('playlistToVideos', () => {
     it('returns empty array when request fails', async () => {
-      mockAxiosGet.mockRejectedValue(new Error('network error') as never);
+      mockFetch.mockRejectedValueOnce(new Error('network error'));
       const result = await yt.playlistToVideos('pl1', 'key');
       expect(result).toEqual([]);
     });
 
     it('returns videos from a single page playlist', async () => {
-      mockAxiosGet.mockResolvedValue({
-        data: {
-          items: [
-            { snippet: { title: 'Song 1', resourceId: { videoId: 'v1' } } },
-          ],
-          nextPageToken: undefined,
-        },
-      } as never);
+      mockFetch.mockResolvedValueOnce(Response.json({
+        items: [{ snippet: { title: 'Song 1', resourceId: { videoId: 'v1' } } }],
+      }));
       const result = await yt.playlistToVideos('pl1', 'key');
       expect(result).toHaveLength(1);
       expect(result[0].id).toBe('v1');
     });
 
-    it('fetches multiple pages when nextPageToken is present (lines 230,243 branches)', async () => {
-      mockAxiosGet
-        .mockResolvedValueOnce({
-          data: {
-            items: [{ snippet: { title: 'Song 1', resourceId: { videoId: 'v1' } } }],
-            nextPageToken: 'page2token',
-          },
-        } as never)
-        .mockResolvedValueOnce({
-          data: {
-            items: [{ snippet: { title: 'Song 2', resourceId: { videoId: 'v2' } } }],
-            nextPageToken: undefined,
-          },
-        } as never);
+    it('fetches multiple pages when nextPageToken is present', async () => {
+      mockFetch
+        .mockResolvedValueOnce(Response.json({
+          items: [{ snippet: { title: 'Song 1', resourceId: { videoId: 'v1' } } }],
+          nextPageToken: 'page2token',
+        }))
+        .mockResolvedValueOnce(Response.json({
+          items: [{ snippet: { title: 'Song 2', resourceId: { videoId: 'v2' } } }],
+        }));
 
       const result = await yt.playlistToVideos('pl1', 'key');
       expect(result).toHaveLength(2);
       expect(result[0].id).toBe('v1');
       expect(result[1].id).toBe('v2');
-      // Second call should pass the pageToken
-      expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(requestedUrl().searchParams.has('pageToken')).toBe(false);
+      expect(requestedUrl(1).searchParams.get('pageToken')).toBe('page2token');
     });
   });
 
