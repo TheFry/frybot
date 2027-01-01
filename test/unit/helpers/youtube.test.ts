@@ -183,30 +183,68 @@ describe('youtube unit', () => {
 
     it('returns videos from a single page playlist', async () => {
       mockFetch.mockResolvedValueOnce(Response.json({
-        items: [{ snippet: { title: 'Song 1', resourceId: { videoId: 'v1' } } }],
+        items: [{ snippet: { title: 'Song 1', resourceId: { videoId: 'v1234567890' } } }],
       }));
       const result = await yt.playlistToVideos('pl1', 'key');
       expect(result).toHaveLength(1);
-      expect(result[0].id).toBe('v1');
+      expect(result[0].id).toBe('v1234567890');
     });
 
     it('fetches multiple pages when nextPageToken is present', async () => {
       mockFetch
         .mockResolvedValueOnce(Response.json({
-          items: [{ snippet: { title: 'Song 1', resourceId: { videoId: 'v1' } } }],
+          items: [{ snippet: { title: 'Song 1', resourceId: { videoId: 'v1234567890' } } }],
           nextPageToken: 'page2token',
         }))
         .mockResolvedValueOnce(Response.json({
-          items: [{ snippet: { title: 'Song 2', resourceId: { videoId: 'v2' } } }],
+          items: [{ snippet: { title: 'Song 2', resourceId: { videoId: 'v2345678901' } } }],
         }));
 
       const result = await yt.playlistToVideos('pl1', 'key');
       expect(result).toHaveLength(2);
-      expect(result[0].id).toBe('v1');
-      expect(result[1].id).toBe('v2');
+      expect(result[0].id).toBe('v1234567890');
+      expect(result[1].id).toBe('v2345678901');
       expect(mockFetch).toHaveBeenCalledTimes(2);
       expect(requestedUrl().searchParams.has('pageToken')).toBe(false);
       expect(requestedUrl(1).searchParams.get('pageToken')).toBe('page2token');
+    });
+
+    const track = { snippet: { title: 'Song 1', resourceId: { videoId: 'v1234567890' } } };
+    it('imports exactly 100 entries in two pages without removing duplicates', async () => {
+      const items = Array(50).fill(track);
+      mockFetch.mockResolvedValueOnce(Response.json({ items, nextPageToken: 'more' }))
+        .mockResolvedValueOnce(Response.json({ items }));
+      expect(await yt.playlistToVideos('PL_123', 'key')).toHaveLength(100);
+      expect(requestedUrl().pathname).toBe('/youtube/v3/playlistItems');
+      expect(Object.fromEntries(requestedUrl().searchParams)).toEqual({
+        key: 'key', playlistId: 'PL_123', part: 'snippet,status', maxResults: '50',
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('skips unavailable and malformed items while retaining valid tracks', async () => {
+      mockFetch.mockResolvedValueOnce(Response.json({ items: [
+        null, {}, { ...track, status: { privacyStatus: 'private' } },
+        { snippet: { ...track.snippet, title: 'Deleted video' } },
+        { snippet: { ...track.snippet, resourceId: { videoId: 'bad&url' } } }, track,
+      ] }));
+      expect(await yt.playlistToVideos('pl1', 'key')).toEqual([{ id: 'v1234567890', name: 'Song 1', type: 'video' }]);
+    });
+
+    it('rejects a known oversized playlist without additional requests', async () => {
+      mockFetch.mockResolvedValueOnce(Response.json({
+        items: [track], pageInfo: { totalResults: 101 }, nextPageToken: 'more',
+      }));
+      expect(await yt.playlistToVideos('pl1', 'key')).toEqual([]);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['failure', 'repeated token', 'more pages'])('discards earlier tracks on %s', async mode => {
+      mockFetch.mockResolvedValueOnce(Response.json({ items: [track], nextPageToken: 'next' }))
+        .mockResolvedValueOnce(mode === 'failure' ? new Response(null, { status: 403 })
+          : Response.json({ items: [track], nextPageToken: mode === 'more pages' ? 'third' : 'next' }));
+      expect(await yt.playlistToVideos('pl1', 'key')).toEqual([]);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
     });
   });
 

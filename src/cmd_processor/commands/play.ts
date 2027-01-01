@@ -9,6 +9,7 @@ import { SlashCommandBuilder,
 import { decode } from 'html-entities';
 import * as yt from '../../helpers/youtube';
 import { queueSongs } from '../queue-songs';
+import { playlistId } from '../youtube-link';
 
 const YT_TOKEN = process.env['YT_TOKEN'] as string;
 const MAX_BTN_TEXT = 80;
@@ -55,42 +56,62 @@ async function getSelection(interaction: ChatInputCommandInteraction, q: string)
 async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
   const q = interaction.options.getString('query')?.trim();
   if(!q) {
-    await interaction.reply('Enter a song to search for.');
+    await interaction.reply('Enter a song to search for or a YouTube playlist URL.');
     return;
   }
   const next = interaction.options.getBoolean('next') || false;
   const member = interaction.inCachedGuild() ? interaction.member : null;
   const channelId = member?.voice.channelId;
-  await interaction.reply({ content: `Searching youtube for ${q}` });
+  const url = URL.parse(q);
+  // Don't echo malformed playlist links or send their share parameters to search.
+  const playlist = url
+    ? url.searchParams.has('list') || /^\/playlist\/?$/.test(url.pathname)
+    : /(?:\/playlist(?:[/?#]|$)|[?&]list=)/i.test(q);
+  await interaction.reply({ content: playlist ? 'Loading YouTube playlist...' : `Searching youtube for ${q}` });
   
   if(!channelId) {
     await interaction.editReply('You must be in a voice channel to play music!');
     return;
   }
   
-  const [songId, songName] = await getSelection(interaction, q);
-  if(!songId || !songName) return;
+  let videos: { id: string; name: string }[];
+  if(playlist) {
+    const id = url && playlistId(url);
+    if(!id) {
+      await interaction.editReply('Enter a valid YouTube playlist URL with a single list parameter.');
+      return;
+    }
+    videos = await yt.playlistToVideos(id, YT_TOKEN);
+    if(!videos.length) {
+      await interaction.editReply('No songs added. Check that the playlist is accessible and has 1–100 entries, or try again later.');
+      return;
+    }
+  } else {
+    const [songId, songName] = await getSelection(interaction, q);
+    if(!songId || !songName) return;
+    videos = [{ id: songId, name: songName }];
+  }
   
   // GuildMember.voice reads the current voice state, not the original snapshot.
   if(member.voice.channelId !== channelId) {
     await interaction.editReply({ content: 'Your voice channel changed. Run /play again.', components: [] });
     return;
   }
-  const content = await queueSongs(channelId, member.guild.id, interaction.id, [{ id: songId, name: songName }], next);
+  const content = await queueSongs(channelId, member.guild.id, interaction.id, videos, next);
   await interaction.editReply({ content, components: [] });
 }
 
 const command = new SlashCommandBuilder()
   .setName(`${DEBUG ? 'dev-play' : 'play'}`)
-  .setDescription('Play a song')
+  .setDescription('Play a song or a YouTube playlist')
   .addStringOption(option => 
     option.setName('query')
-      .setDescription('The song to search for')
+      .setDescription('Song to search for or a YouTube playlist URL (up to 100 entries)')
       .setRequired(true)
   )
   .addBooleanOption(option => 
     option.setName('next')
-      .setDescription('Play the song next')
+      .setDescription('Play the song or playlist next')
       .setRequired(false)
   );
 

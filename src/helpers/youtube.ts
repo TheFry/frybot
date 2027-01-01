@@ -225,32 +225,31 @@ export async function list(ids: string[], type: 'video' | 'playlist', key: strin
 }
 
 
+// One voice command accepts 100 tracks. Never queue a partial playlist on a
+// page failure or keep spending quota on a long or cyclic list of page tokens.
 export async function playlistToVideos(playlistId: string, key: string): Promise<YTSearchResult[]> {
   const results: YTSearchResult[] = [];
-  let nextPage = true;
-  let data;
+  const limit = 100;
+  let pageToken: string | undefined;
 
-  while(nextPage) {
-    data = await(request(PLAYLIST_ENDPOINT, {
-      playlistId: playlistId,
-      key: key,
-      part: 'snippet',
-      pageToken: data ? data.nextPageToken : undefined 
-    }));
+  for(let page = 0; page < Math.ceil(limit / MAX_PER_PAGE); page++) {
+    const data = await request(PLAYLIST_ENDPOINT, {
+      playlistId, key, part: 'snippet,status', maxResults: MAX_PER_PAGE, pageToken,
+    }) as PlaylistItemListResponse | undefined;
+    if(!data || data.pageInfo?.totalResults > limit || data.items.length > MAX_PER_PAGE) return [];
 
-    if(data) data = data as PlaylistItemListResponse;
-    else return [];
-    
-    for(const item of data.items) { 
-      results.push({ 
-        name: item.snippet.title,
-        id: item.snippet.resourceId.videoId,
-        type: 'video' 
-      }); 
+    for(const item of data.items) {
+      const title = item?.snippet?.title;
+      const id = item?.snippet?.resourceId?.videoId;
+      if(item?.status?.privacyStatus === 'private' || typeof title !== 'string' || !title.trim()
+        || (!item.snippet.videoOwnerChannelId && /^(private|deleted) video$/i.test(title))
+        || typeof id !== 'string' || !/^[\w-]{11}$/.test(id)) continue;
+      results.push({ name: title, id, type: 'video' });
     }
-    nextPage = !!data.nextPageToken;
+    pageToken = data.nextPageToken;
+    if(!pageToken) return results;
   }
-  return results;
+  return [];
 }
 
 
