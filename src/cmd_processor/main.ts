@@ -4,6 +4,7 @@ import { checkVars, DiscordClient } from '../helpers/common';
 import { addInteraction, deliverResponse } from '../helpers/interactions';
 import { newClient as newRedisClient } from '../helpers/redis';
 import { ClipStreams } from '../storage/ClipStreams';
+import { startMusicApi } from './music-api';
 import { LogType, logConsole } from '../helpers/logger';
 
 checkVars();
@@ -27,6 +28,7 @@ client.once('clientReady', async () => {
     const redis = await newRedisClient();
     client.commands = new Collection();
     await loadCommands(client, DC_TOKEN, DC_CLIENT, '../cmd_processor/commands', G_ID);
+    await startMusicApi(client);
     client.on('interactionCreate', handleInteraction);
     void new ClipStreams(redis, 'responses').watch(deliverResponse);
   } catch(err) {

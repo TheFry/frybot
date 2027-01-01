@@ -22,6 +22,18 @@ afterAll(async () => {
   client.disconnect();
 });
 
+it('previews three upcoming songs in playback order without modifying state or crossing guilds', async () => {
+  const { id, repo } = session();
+  expect(await repo.preview()).toEqual({ current: null, paused: false, queued: 0, upcoming: [] });
+  await repo.apply('seed', 'initial', { action: 'append', tracks: [...tracks, ...tracks] });
+  await repo.apply('start', 'seed', { action: 'advance' });
+  await repo.apply('next', 'start', { action: 'next', tracks: [tracks[0]] });
+  const paused = await repo.apply('pause', 'next', { action: 'pause' });
+  expect(await repo.preview()).toEqual({ current: tracks[0], paused: true, queued: 6, upcoming: tracks });
+  await expect(new PlaylistRepository(client, id, 'other').preview()).rejects.toThrow('Playlist guild mismatch');
+  expect(await repo.read()).toEqual({ ...paused, status: 'read' });
+});
+
 it('applies a batch once, preserves next ordering and rejects oversized batches atomically', async () => {
   const { repo } = session();
   const batch = { action: 'append', tracks: [tracks[2]] } as const;
